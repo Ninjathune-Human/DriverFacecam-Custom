@@ -27,12 +27,12 @@
 #include <string.h>
 #include <new>
 #include "vcam_decls.h"
+#include "demarrage.h"
 #include "donnees.h"
 #include "journal.h"
 #include "pipeline.h"
 #include "uvc.h"
 
-#define DELAI_REDEMARRAGE_MS 2000ULL    // entre un arret de la Facecam et le demarrage suivant
 #define DELAI_GEL_MS 4000               // sans image apres le demarrage : gel
 #define MENAGE_MS 100ULL                // relecture des fichiers et des commandes
 #define ETAT_MS 500ULL                  // ecriture de etat.json pendant un flux
@@ -40,7 +40,8 @@
 
 static HMODULE g_module = nullptr;
 static volatile LONG g_objects = 0, g_locks = 0;
-static volatile LONG64 g_dernier_arret = 0;     // GetTickCount64 du dernier arret de la source interne (0 : aucun)
+// GetTickCount64 du dernier Start et du dernier Stop (ou Shutdown) de la source interne (0 : aucun)
+static volatile LONG64 g_dernier_start = 0, g_dernier_arret = 0;
 // id de la derniere commande executee, pour tout le processus : commande.json n'est jamais modifie par le module,
 // une commande n'est executee qu'une fois (cmd_a_executer)
 static volatile LONG64 g_derniere_cmd = 0;
@@ -228,19 +229,40 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// Arrets de la source interne : au moins 2 s entre un arret et le demarrage suivant (gels de la Facecam).
+// Start et Stop de la source interne : au moins DM_ECART_MS entre deux Start, ou un Stop et le Start suivant,
+// y compris un Start de la source deja demarree (changement de format) : la Facecam gele quand on la redemarre vite.
 
+static void NoteStart() { InterlockedExchange64(&g_dernier_start, (LONG64)GetTickCount64()); }
 static void NoteArret() { InterlockedExchange64(&g_dernier_arret, (LONG64)GetTickCount64()); }
 
-static void AttendDelai() {
-    const ULONGLONG dernier = (ULONGLONG)InterlockedCompareExchange64(&g_dernier_arret, 0, 0);
-    if (!dernier) return;
+// Sleep du reste de l'ecart, hors de tout verrou. deja : la source interne est deja demarree.
+static void AttendEcart(bool deja) {
+    const ULONGLONG ds = (ULONGLONG)InterlockedCompareExchange64(&g_dernier_start, 0, 0);
+    const ULONGLONG da = (ULONGLONG)InterlockedCompareExchange64(&g_dernier_arret, 0, 0);
+    const ULONGLONG dernier = ds > da ? ds : da;
     const ULONGLONG maintenant = GetTickCount64();
-    if (maintenant < dernier || maintenant - dernier >= DELAI_REDEMARRAGE_MS) return;
-    const DWORD reste = (DWORD)(DELAI_REDEMARRAGE_MS - (maintenant - dernier));
-    jr_ecrire("module", "démarrage retardé de %lu ms (arrêt précédent il y a %llu ms)", (unsigned long)reste,
-              (unsigned long long)(maintenant - dernier));
+    const unsigned long reste = dm_attente(maintenant, dernier);
+    if (!reste) return;
+    jr_ecrire("module", "démarrage retardé de %lu ms (%s précédent il y a %llu ms%s)", reste,
+              ds > da ? "démarrage" : "arrêt", (unsigned long long)(maintenant >= dernier ? maintenant - dernier : 0),
+              deja ? ", source déjà démarrée" : "");
     Sleep(reste);
+}
+
+// Meme objet COM (comparaison des IUnknown).
+static bool MemeObjet(IUnknown* a, IUnknown* b) {
+    if (!a || !b) return false;
+    if (a == b) return true;
+    IUnknown* ua = nullptr; IUnknown* ub = nullptr;
+    bool meme = false;
+    if (SUCCEEDED(a->QueryInterface(IID_IUnknown, (void**)&ua)) && SUCCEEDED(b->QueryInterface(IID_IUnknown, (void**)&ub)))
+        meme = ua == ub;
+    SafeRelease(ua); SafeRelease(ub);
+    return meme;
+}
+
+static const char* NomEvenementFlux(MediaEventType met) {
+    return met == MENewStream ? "MENewStream" : met == MEUpdatedStream ? "MEUpdatedStream" : "autre";
 }
 
 static void SignaleGel() {
@@ -765,13 +787,39 @@ public:
         if (ff) m_ff = *ff;
     }
 
-    HRESULT SetMediaStream(IMFMediaStream* dev) {
+    // Flux interne annonce par la source interne a un demarrage (MENewStream ou MEUpdatedStream). Deja suivi,
+    // avec une demande d'evenement en attente (Start de la source deja demarree) : rien a faire, la demande en
+    // cours continue de servir ; un second BeginGetEvent echoue (MF_E_MULTIPLE_SUBSCRIBERS, journal du PC).
+    // Sinon le flux interne est suivi (premier demarrage, flux interne neuf, ou boucle arretee par une erreur).
+    // Si BeginGetEvent repond qu'une demande est deja en attente, ou echoue, le flux interne deja suivi est garde :
+    // la boucle en cours n'est jamais cassee. suivi : ce qui a ete fait, pour le journal.
+    HRESULT SetMediaStream(IMFMediaStream* dev, const char** suivi) {
         Lock l(m_cs);
         if (m_shutdown) return MF_E_SHUTDOWN;
-        SafeRelease(m_dev);
-        m_dev = dev; m_dev->AddRef();
-        return m_dev->BeginGetEvent(m_cb, m_dev);
+        const bool meme = MemeObjet(dev, m_dev);
+        if (!dm_abonner(meme, m_abonne)) { *suivi = "flux interne déjà suivi"; return S_OK; }
+        IMFMediaStream* cible = meme ? m_dev : dev;
+        const HRESULT hr = cible->BeginGetEvent(m_cb, cible);
+        if (m_dev && (hr == MF_E_MULTIPLE_SUBSCRIBERS || hr == MF_E_MULTIPLE_BEGIN)) {
+            m_abonne = true;                // notre demande, toujours en attente
+            *suivi = "demande d'événement déjà en attente, flux interne suivi gardé";
+            return S_OK;
+        }
+        if (FAILED(hr) && m_dev) {
+            if (meme) m_abonne = false;
+            *suivi = "suivi impossible";
+            return hr;
+        }
+        *suivi = !m_dev ? "flux interne suivi" : meme ? "flux interne suivi de nouveau" : "flux interne remplacé";
+        if (!meme) { SafeRelease(m_dev); m_dev = dev; m_dev->AddRef(); }
+        m_abonne = SUCCEEDED(hr);
+        return hr;
     }
+
+    // Start reussi : flux choisi ou non (MENewStream ou MEUpdatedStream a la prochaine annonce).
+    void Choix(bool choisi) { Lock l(m_cs); dm_choix(&m_annonce, choisi ? 1 : 0); }
+    // Evenement a annoncer a l'application pour ce demarrage du flux.
+    MediaEventType Annonce() { Lock l(m_cs); return dm_mise_a_jour(&m_annonce) ? MEUpdatedStream : MENewStream; }
 
     HRESULT Shutdown() {
         Correcteur* c = nullptr;
@@ -886,18 +934,28 @@ private:
             PropVariantClear(&v);
         }
         IMFMediaSource* parent = nullptr;
+        bool perime = false;
         {
             Lock l(m_cs);
+            // Demande terminee sur un flux interne remplace depuis (etat passe a BeginGetEvent : le flux interne) :
+            // sa boucle s'arrete et ses evenements (hors images, deja transmises) ne concernent plus le flux en cours.
+            perime = st && m_dev && st != static_cast<IUnknown*>(m_dev);
+            if (!perime) m_abonne = false;
             if (!m_shutdown && m_queue) {
-                if (FAILED(hr) || met == MEError) {
+                if (perime) {
+                    // rien : journal ci-dessous
+                } else if (FAILED(hr) || met == MEError) {
                     parent = m_parent; if (parent) parent->AddRef();
                     if (met == MEError && ev) m_queue->QueueEvent(ev);
                 } else {
                     if (forward && ev) m_queue->QueueEvent(ev);
-                    if (ms) ms->BeginGetEvent(m_cb, m_dev);
+                    if (ms) m_abonne = SUCCEEDED(ms->BeginGetEvent(m_cb, m_dev));
                 }
             }
         }
+        if (perime && forward)
+            jr_ecrire("module", "[flux %lu] flux interne remplacé : événement met=%d hr=0x%08lx ignoré", (unsigned long)m_id,
+                      (int)met, (unsigned long)hr);
         if (parent) {
             jr_ecrire("module", "[flux %lu] erreur événement met=%d hr=0x%08lx", (unsigned long)m_id, (int)met,
                       (unsigned long)hr);
@@ -919,6 +977,8 @@ private:
     Correcteur* m_corr = nullptr;
     bool m_corrige = false;
     FormatFlux m_ff;
+    bool m_abonne = false;              // demande d'evenement en attente sur m_dev
+    dm_flux m_annonce = DM_FLUX_INIT;   // annonce a l'application (MENewStream, puis MEUpdatedStream)
 };
 
 // ---------------------------------------------------------------------------
@@ -1032,7 +1092,9 @@ public:
     STDMETHODIMP Start(IMFPresentationDescriptor* pd, const GUID* tf, const PROPVARIANT* pos) override {
         if (!pd || !pos) return E_INVALIDARG;
         if (tf && *tf != GUID_NULL) return MF_E_UNSUPPORTED_TIME_FORMAT;
-        AttendDelai();                                      // hors de tout verrou
+        bool deja = false;                                  // Start de la source deja demarree (changement de format)
+        { Lock l(m_cs); deja = m_interne_demarre; }
+        AttendEcart(deja);                                  // hors de tout verrou
         Lock l(m_cs);
         HRESULT hr = Check(); if (FAILED(hr)) return hr;
         if (m_state == State::Invalid) return MF_E_INVALID_STATE_TRANSITION;
@@ -1076,15 +1138,19 @@ public:
             if (FAILED(hm)) jr_ecrire("module", "Start : descripteur interne impossible (hr=0x%08lx)", (unsigned long)hm);
         }
         const ULONGLONG t0 = GetTickCount64();
+        const bool appel = !m_pd || inner;                  // Start interne appele (ecart compte depuis sa fin)
         hr = m_pd ? (inner ? m_dev->Start(inner, tf, pos) : MF_E_INVALIDREQUEST) : m_dev->Start(pd, tf, pos);
+        if (appel) NoteStart();
         SafeRelease(inner);
         if (SUCCEEDED(hr)) {
             m_interne_demarre = true;                       // minuteur de gel : a la premiere demande d'image
+            // flux choisis : MENewStream ou MEUpdatedStream a l'annonce (evenements traites apres ce verrou)
+            for (DWORD k = 0; k < m_nstreams; ++k) m_streams[k]->Choix(Choisi(pd, m_streams[k]->Id()));
         } else if (corrige) {
             m_corr->Fin("démarrage impossible");
         }
-        jr_ecrire("module", "démarrage : %s, hr=0x%08lx en %.2f s", texte, (unsigned long)hr,
-                  (double)(GetTickCount64() - t0) / 1000.0);
+        jr_ecrire("module", "démarrage%s : %s, hr=0x%08lx en %.2f s", deja ? " (source déjà démarrée)" : "", texte,
+                  (unsigned long)hr, (double)(GetTickCount64() - t0) / 1000.0);
         return hr;
     }
     STDMETHODIMP Stop() override {
@@ -1371,15 +1437,39 @@ private:
         if (SUCCEEDED(hr)) hr = v.punkVal->QueryInterface(IID_IMFMediaStream, (void**)&devStream);
         if (SUCCEEDED(hr)) hr = devStream->GetStreamDescriptor(&sd);
         if (SUCCEEDED(hr)) hr = sd->GetStreamIdentifier(&id);
+        // L'evenement annonce a l'application suit nos propres flux (dm_mise_a_jour), pas celui de la source
+        // interne : celle de Windows envoie MENewStream meme pour un Start de la source deja demarree.
         for (DWORD k = 0; k < m_nstreams; ++k) {
             Stream* s = m_streams[k];
             if (SUCCEEDED(hr) && s->Id() == id) {
-                hr = s->SetMediaStream(devStream);
-                if (SUCCEEDED(hr)) hr = m_queue->QueueEventParamUnk(met, GUID_NULL, S_OK, static_cast<IMFMediaStream2*>(s));
+                const char* suivi = "";
+                const char* annonce = "rien";
+                hr = s->SetMediaStream(devStream, &suivi);
+                if (SUCCEEDED(hr)) {
+                    const MediaEventType a = s->Annonce();
+                    annonce = NomEvenementFlux(a);
+                    hr = m_queue->QueueEventParamUnk(a, GUID_NULL, S_OK, static_cast<IMFMediaStream2*>(s));
+                }
+                jr_ecrire("module", "[flux %lu] %s reçu de la caméra (%s) : %s annoncé à l'application, hr=0x%08lx",
+                          (unsigned long)id, NomEvenementFlux(met), suivi, annonce, (unsigned long)hr);
             }
         }
         SafeRelease(sd); SafeRelease(devStream); PropVariantClear(&v);
         return hr;
+    }
+
+    // Flux d'identifiant id choisi dans le descripteur passe a Start.
+    static bool Choisi(IMFPresentationDescriptor* pd, DWORD id) {
+        DWORD n = 0;
+        if (FAILED(pd->GetStreamDescriptorCount(&n))) return false;
+        bool choisi = false;
+        for (DWORD i = 0; i < n && !choisi; ++i) {
+            BOOL sel = FALSE; IMFStreamDescriptor* sd = nullptr; DWORD sid = 0;
+            if (FAILED(pd->GetStreamDescriptorByIndex(i, &sel, &sd))) continue;
+            choisi = SUCCEEDED(sd->GetStreamIdentifier(&sid)) && sid == id && sel;
+            sd->Release();
+        }
+        return choisi;
     }
 
     LONG m_ref = 1;

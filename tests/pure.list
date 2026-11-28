@@ -8,3 +8,4 @@ test_propose propose.c
 test_echange echange.c reglages.c json.c
 test_pipeline pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c
 test_instpur instpur.c
+test_demarrage demarrage.c
