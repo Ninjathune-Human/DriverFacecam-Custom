@@ -1,0 +1,2 @@
+test_json json.c
+test_reglages reglages.c json.c

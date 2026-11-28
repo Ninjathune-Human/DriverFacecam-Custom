@@ -1,0 +1,29 @@
+# Compile et teste DriverFacecam Custom sur un runner Windows a chaque poussee.
+# La publication (version, tag deploye) s'ajoute plus tard.
+name: Release
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    concurrency:
+      group: build-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Récupérer le SDK WebView2
+        shell: cmd
+        run: nuget install Microsoft.Web.WebView2 -Version 1.0.3650.58 -OutputDirectory packages -NonInteractive
+
+      - name: Compiler et tester
+        shell: cmd
+        env:
+          APP_VERSION: 1.0.${{ github.run_number }}
+        run: call build.cmd

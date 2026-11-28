@@ -1,2 +1,17 @@
+# Sorties de compilation
+*.exe
+*.dll
+*.obj
+*.res
+*.pdb
+*.lib
+*.exp
+tests/bin/
+packages/
+obj/
+*.zip
 essai/build/
 essai/livraison/
+
+# Brouillons du pilotage
+.superpowers/
