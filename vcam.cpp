@@ -41,6 +41,9 @@
 static HMODULE g_module = nullptr;
 static volatile LONG g_objects = 0, g_locks = 0;
 static volatile LONG64 g_dernier_arret = 0;     // GetTickCount64 du dernier arret de la source interne (0 : aucun)
+// id de la derniere commande executee, pour tout le processus : commande.json n'est jamais modifie par le module,
+// une commande n'est executee qu'une fois (cmd_a_executer)
+static volatile LONG64 g_derniere_cmd = 0;
 static SRWLOCK g_io = SRWLOCK_INIT;
 
 template <class T> static void SafeRelease(T*& p) { if (p) { p->Release(); p = nullptr; } }
@@ -400,7 +403,7 @@ public:
     void Avant(IMFSample* s, const FormatFlux& ff, Passage* ps) {
         const ULONGLONG t = GetTickCount64();
         bool menage = false;
-        unsigned long long mt_r = 0, mt_p = 0;
+        unsigned long long mt_r = 0, mt_p = 0, mt_c = 0;
         {
             VerrouSrw v(m_pl);
             if (!m_actif) return;
@@ -415,12 +418,13 @@ public:
             }
             mt_r = m_mt_reglages;
             mt_p = m_mt_pixels;
+            mt_c = m_mt_commande;
             if (m_gel) {
                 m_gel = 0;
                 ps->degel = true;
             }
         }
-        if (menage) Menage(ps->gen, t, mt_r, mt_p);
+        if (menage) Menage(ps->gen, t, mt_r, mt_p, mt_c);
         Traite(s, ff, ps);
     }
 
@@ -563,10 +567,12 @@ private:
         }
     }
 
-    // Relecture de reglages.json et pixels.txt si leur date a change, puis commande (fichiers hors verrou).
-    void Menage(LONG gen, ULONGLONG t, unsigned long long mt_r0, unsigned long long mt_p0) {
+    // Relecture de reglages.json, pixels.txt et commande.json si leur date a change (fichiers hors verrou). La
+    // commande n'est executee que si elle est nouvelle et recente (cmd_a_executer) ; le fichier n'est pas modifie.
+    void Menage(LONG gen, ULONGLONG t, unsigned long long mt_r0, unsigned long long mt_p0, unsigned long long mt_c0) {
         const unsigned long long mt_r = df_mtime(L"reglages.json"), mt_p = df_mtime(L"pixels.txt");
-        const bool lire_r = mt_r != mt_r0, lire_p = mt_p != mt_p0;
+        const unsigned long long mt_c = df_mtime(L"commande.json");
+        const bool lire_r = mt_r != mt_r0, lire_p = mt_p != mt_p0, lire_c = mt_c != 0 && mt_c != mt_c0;
         reglages r;
         rg_defauts(&r);
         defect d[PX_MAX];
@@ -579,12 +585,13 @@ private:
         const bool echec_r = lire_r && df_lire_reglages(&r) != 0;
         if (lire_p) n = df_lire_pixels(d, PX_MAX);
         const bool echec_p = lire_p && n < 0 && mt_p != 0;
-        const int a_cmd = df_prendre_commande(&c);
-        bool note_r = false, perdue = false, note_echec_r = false, note_echec_p = false;
+        const long long derniere = (long long)InterlockedCompareExchange64(&g_derniere_cmd, 0, 0);
+        const int a_cmd = lire_c ? df_prendre_commande(&c, derniere) : 0;    // -1 : illisible, relu 100 ms plus tard
+        bool note_r = false, perdue = false, executee = false, note_echec_r = false, note_echec_p = false;
         {
             VerrouSrw v(m_pl);
             if (!m_actif || m_gen != gen) {
-                perdue = a_cmd != 0;
+                perdue = a_cmd == 1;            // date non retenue : le flux suivant la relira, si elle est recente
             } else {
                 if (echec_r) {
                     note_echec_r = !m_echec_r;
@@ -605,9 +612,12 @@ private:
                     m_mt_pixels = mt_p;
                     pl_defauts(m_p, d, n < 0 ? 0 : n);
                 }
-                if (a_cmd) {
+                if (lire_c && a_cmd >= 0) m_mt_commande = mt_c;
+                if (a_cmd == 1 && InterlockedCompareExchange64(&g_derniere_cmd, (LONG64)c.id, (LONG64)derniere)
+                                      == (LONG64)derniere) {
                     pl_commande(m_p, &c, &m_cam, t);
                     m_cmd_recue = true;
+                    executee = true;
                 }
             }
         }
@@ -626,8 +636,8 @@ private:
             if (n < 0) jr_ecrire("module", "pixels.txt absent : aucun pixel chaud masqué");
             else jr_ecrire("module", "pixels chauds rechargés : %d points", n);
         }
-        if (a_cmd) jr_ecrire("module", "commande reçue : %s (id %lld)%s", NomCommande(c.type), c.id,
-                             perdue ? ", ignorée (flux arrêté)" : "");
+        if (executee) jr_ecrire("module", "commande reçue : %s (id %lld)", NomCommande(c.type), c.id);
+        else if (perdue) jr_ecrire("module", "commande %s (id %lld) non exécutée : flux arrêté", NomCommande(c.type), c.id);
     }
 
     // Verrouille le tampon, appelle pl_image, deverrouille. Un format inconnu passe en PF_AUTRE (aucun pixel
@@ -679,6 +689,7 @@ private:
     ULONGLONG m_t_debut = 0, m_t_menage = 0, m_t_etat = 0;
     bool m_menage_fait = false, m_etat_ecrit = false;
     unsigned long long m_mt_reglages = ~0ULL, m_mt_pixels = ~0ULL;     // ~0 : jamais lus
+    unsigned long long m_mt_commande = 0;   // date de commande.json deja lue (0 : aucune)
     reglages m_rg;
     bool m_rg_lus = false;
     int m_gel = 0;

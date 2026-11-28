@@ -33,7 +33,7 @@ static int eleve(const wchar_t *args, const wchar_t *annule)
         return 1;
     }
     if (rc == INST_ECHEC) {
-        inst_message(MB_ICONERROR, L"Les droits d'administrateur n'ont pas pu être demandés.");
+        inst_message(MB_ICONERROR, L"Les droits d'administrateur n'ont pas pu \u00eatre demand\u00e9s.");
         return 1;
     }
     return rc;
@@ -52,12 +52,12 @@ static int installer_depuis_telechargement(void)
     }
     if (inst_sid_courant(sid, 200) == 0) swprintf(args, 256, L"/installer %ls", sid);
     else swprintf(args, 256, L"/installer");
-    rc = eleve(args, L"Installation annulée");
+    rc = eleve(args, L"Installation annul\u00e9e");
     if (rc != 0) {
         /* 1 : l'installeur eleve a deja affiche l'erreur ; autre code : il s'est arrete en route */
         if (rc != 1) {
             wchar_t m[256];
-            swprintf(m, 256, L"L'installation s'est arrêtée (code 0x%08lx).", (unsigned long)rc);
+            swprintf(m, 256, L"L'installation s'est arr\u00eat\u00e9e (code 0x%08lx).", (unsigned long)rc);
             inst_message(MB_ICONERROR, m);
         }
         return rc;
@@ -106,10 +106,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE precedente, PWSTR ligne, int a
     argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (!argv) return 2;
     ip_analyser(argc, argv, &c);
+    /* journal : rien pour la relance (SYSTEM, journal Application), dossier du module pour un processus eleve,
+       journal-fenetre.log du dossier des reglages sinon (un processus non eleve ne peut pas ecrire dans le premier) */
+    if (c.mode == IP_RELANCER) jr_choisir(JR_AUCUN);
+    else jr_choisir(inst_eleve() ? JR_MODULE : JR_FENETRE);
     switch (c.mode) {
     case IP_AUCUN: rc = inst_est_installe() ? fenetre() : installer_depuis_telechargement(); break;
     case IP_DESINSTALLER:
-        rc = inst_eleve() ? avec_com(&c) : eleve(L"/desinstaller", L"Désinstallation annulée");
+        rc = inst_eleve() ? avec_com(&c) : eleve(L"/desinstaller", L"D\u00e9sinstallation annul\u00e9e");
         break;
     case IP_INSTALLER:
     case IP_REACTIVER:

@@ -1,5 +1,7 @@
-/* test_win.c - tests des modules Windows : donnees, journal, commandes UVC (lances en CI sur windows-latest). */
+/* test_win.c - tests des modules Windows : donnees (dossier du module et dossier des reglages), journal, commandes
+   UVC (lances en CI sur windows-latest). */
 #include <windows.h>
+#include <winioctl.h>
 #if defined(_MSC_VER)
 #pragma warning(push)
 #pragma warning(disable : 4201 4214)   /* en-tetes du SDK : struct ou union anonymes, champs de bits */
@@ -9,6 +11,7 @@
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include "check.h"
@@ -18,10 +21,15 @@
 
 static wchar_t dir[MAX_PATH];
 
+/* reglages.json, commande.json et journal-fenetre.log (et leurs .tmp, .old) : dossier des reglages ; le reste :
+   dossier du module. */
 static void chemin(const wchar_t *nom, wchar_t *out)
 {
     out[0] = 0;
-    df_chemin(nom, out, MAX_PATH);
+    if (wcsncmp(nom, L"reglages.json", 13) == 0 || wcsncmp(nom, L"commande.json", 13) == 0
+        || wcsncmp(nom, L"journal-fenetre.log", 19) == 0)
+        df_chemin_reglages(nom, out, MAX_PATH);
+    else df_chemin(nom, out, MAX_PATH);
 }
 
 static int existe(const wchar_t *nom)
@@ -90,47 +98,30 @@ static HANDLE verrouille(const wchar_t *nom)
     return CreateFileW(p, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
 }
 
-/* Recule la date de derniere ecriture du fichier de ms millisecondes. */
-static int vieillir(const wchar_t *nom, int ms)
-{
-    wchar_t p[MAX_PATH];
-    HANDLE h;
-    FILETIME ft;
-    ULARGE_INTEGER u;
-    BOOL ok;
-    chemin(nom, p);
-    h = CreateFileW(p, FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
-                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
-    GetSystemTimeAsFileTime(&ft);
-    u.LowPart = ft.dwLowDateTime;
-    u.HighPart = ft.dwHighDateTime;
-    u.QuadPart -= (ULONGLONG)ms * 10000ULL;
-    ft.dwLowDateTime = u.LowPart;
-    ft.dwHighDateTime = u.HighPart;
-    ok = SetFileTime(h, NULL, NULL, &ft);
-    CloseHandle(h);
-    return ok != 0;
-}
-
 static void cree_dossier(void)
 {
-    wchar_t tmp[MAX_PATH];
+    wchar_t tmp[MAX_PATH], sous[MAX_PATH];
     GetTempPathW(MAX_PATH, tmp);
     /* nom avec un accent : le chemin passe partout en UTF-16 */
     swprintf(dir, MAX_PATH, L"%lsdfc-test-%lu-\x00E9", tmp, (unsigned long)GetCurrentProcessId());
     CreateDirectoryW(dir, NULL);
+    swprintf(sous, MAX_PATH, L"%ls\\reglages", dir);
+    CreateDirectoryW(sous, NULL);
     df_dossier(dir);
 }
 
 static void supprime_dossier(void)
 {
     static const wchar_t *const noms[] = {
-        L"reglages.json", L"pixels.txt", L"commande.json", L"commande.json.pris", L"etat.json", L"journal.log",
-        L"journal.log.old", L"reglages.json.tmp", L"pixels.txt.tmp", L"commande.json.tmp", L"etat.json.tmp"
+        L"reglages.json", L"pixels.txt", L"commande.json", L"etat.json", L"journal.log", L"journal.log.old",
+        L"journal-fenetre.log", L"journal-fenetre.log.old", L"reglages.json.tmp", L"pixels.txt.tmp",
+        L"commande.json.tmp", L"etat.json.tmp"
     };
+    wchar_t sous[MAX_PATH];
     size_t i;
     for (i = 0; i < sizeof noms / sizeof noms[0]; i++) efface(noms[i]);
+    swprintf(sous, MAX_PATH, L"%ls\\reglages", dir);
+    RemoveDirectoryW(sous);
     RemoveDirectoryW(dir);
 }
 
@@ -219,49 +210,158 @@ static void test_pixels(void)
     }
 }
 
+/* commande ecrite avec id = heure Unix en ms, il y a decalage_ms */
+static int ecrire_cmd(cmd_type t, long long decalage_ms, commande *c)
+{
+    c->id = df_unix_ms() - decalage_ms;
+    c->type = t;
+    return df_ecrire_commande(c) == 0;
+}
+
 static void test_commande(void)
 {
     commande c, c2;
-    c.id = 12;
-    c.type = CMD_PROPOSER;
+    unsigned long long mt;
     efface(L"commande.json");
-    CHECK(df_prendre_commande(&c2) == 0);                                    /* aucune */
-    CHECK(df_ecrire_commande(&c) == 0 && df_prendre_commande(&c2) == 1 && c2.id == c.id && df_prendre_commande(&c2) == 0);
-    CHECK(c2.type == CMD_AUCUNE || c2.type == CMD_PROPOSER);
-    CHECK(!existe(L"commande.json") && !existe(L"commande.json.pris") && !existe(L"commande.json.tmp"));
-
-    c.id = 13;
+    CHECK(df_prendre_commande(&c2, 0) == 0 && c2.type == CMD_AUCUNE);       /* aucune */
+    CHECK(ecrire_cmd(CMD_PROPOSER, 0, &c) && existe(L"commande.json"));
+    mt = df_mtime(L"commande.json");
+    CHECK(df_prendre_commande(&c2, 0) == 1 && c2.id == c.id && c2.type == CMD_PROPOSER);
+    /* le fichier n'est jamais modifie par la lecture */
+    CHECK(existe(L"commande.json") && df_mtime(L"commande.json") == mt && !existe(L"commande.json.tmp"));
+    CHECK(df_prendre_commande(&c2, 0) == 1 && c2.id == c.id);
+    /* deja executee : jamais rejouee */
+    CHECK(df_prendre_commande(&c2, c.id) == 0 && c2.type == CMD_AUCUNE);
+    /* commande suivante (id plus recent) */
+    c2.id = c.id;
+    c.id += 5;
     c.type = CMD_ETALONNER;
-    CHECK(df_ecrire_commande(&c) == 0 && df_prendre_commande(&c2) == 1 && c2.id == 13 && c2.type == CMD_ETALONNER);
+    CHECK(df_ecrire_commande(&c) == 0 && df_prendre_commande(&c2, c.id - 5) == 1 && c2.id == c.id
+          && c2.type == CMD_ETALONNER);
+    CHECK(df_prendre_commande(&c2, c.id) == 0);
+    c.type = CMD_AUCUNE;
+    CHECK(df_ecrire_commande(&c) == -1 && existe(L"commande.json"));
+    CHECK(df_prendre_commande(NULL, 0) == 0);
 }
 
-/* vigilance 2 : une commande restee d'une ancienne session n'est jamais rejouee */
-static int commande_datee_de_20s_supprimee_sans_etre_rendue(void)
+/* vigilance 2 : une commande restee d'une ancienne session n'est jamais rejouee, et le fichier reste intact */
+static int commande_datee_de_20s_jamais_executee(void)
 {
     commande c, c2;
-    c.id = 77;
-    c.type = CMD_ETALONNER;
-    if (df_ecrire_commande(&c) != 0 || !vieillir(L"commande.json", 20000)) return 0;
-    c2.id = 1;
-    c2.type = CMD_PROPOSER;
-    return df_prendre_commande(&c2) == 0 && !existe(L"commande.json") && !existe(L"commande.json.pris")
-        && df_prendre_commande(&c2) == 0;
+    if (!ecrire_cmd(CMD_ETALONNER, 20000, &c)) return 0;
+    return df_prendre_commande(&c2, 0) == 0 && c2.type == CMD_AUCUNE && existe(L"commande.json")
+        && df_prendre_commande(&c2, 0) == 0;
 }
 
 static void test_commande_abimee(void)
 {
     commande c, c2;
-    CHECK(commande_datee_de_20s_supprimee_sans_etre_rendue());
-    CHECK(ecrire_brut(L"commande.json", "{\"id\":") && df_prendre_commande(&c2) == 0 && !existe(L"commande.json"));
-    CHECK(ecrire_brut(L"commande.json", "{\"id\":5,\"op\":\"danser\"}") && df_prendre_commande(&c2) == 0
-          && !existe(L"commande.json"));
-    /* 10 s : encore valable */
-    c.id = 78;
-    c.type = CMD_ANNULER;
-    CHECK(df_ecrire_commande(&c) == 0 && vieillir(L"commande.json", 10000) && df_prendre_commande(&c2) == 1
-          && c2.id == 78 && c2.type == CMD_ANNULER);
-    c.type = CMD_AUCUNE;
-    CHECK(df_ecrire_commande(&c) == -1 && !existe(L"commande.json"));
+    CHECK(commande_datee_de_20s_jamais_executee());
+    CHECK(ecrire_brut(L"commande.json", "{\"id\":") && df_prendre_commande(&c2, 0) == 0 && existe(L"commande.json"));
+    CHECK(ecrire_brut(L"commande.json", "{\"id\":5,\"op\":\"danser\"}") && df_prendre_commande(&c2, 0) == 0);
+    /* 10 s : encore valable ; datee d'une minute dans le futur : refusee */
+    CHECK(ecrire_cmd(CMD_ANNULER, 10000, &c) && df_prendre_commande(&c2, 0) == 1 && c2.id == c.id
+          && c2.type == CMD_ANNULER);
+    CHECK(ecrire_cmd(CMD_ANNULER, -60000, &c) && df_prendre_commande(&c2, 0) == 0);
+    /* presente mais impossible a lire (partage refuse) : -1, a relire */
+    {
+        HANDLE h;
+        CHECK(ecrire_cmd(CMD_PROPOSER, 0, &c));
+        h = verrouille(L"commande.json");
+        CHECK(h != INVALID_HANDLE_VALUE && df_prendre_commande(&c2, 0) == -1);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        CHECK(df_prendre_commande(&c2, 0) == 1 && c2.id == c.id);
+    }
+}
+
+/* Fait du dossier vide dossier une jonction vers cible (FSCTL_SET_REPARSE_POINT, comme un utilisateur pourrait le
+   faire sur le dossier des reglages). 1 si reussi. */
+typedef struct {
+    DWORD ReparseTag;
+    WORD ReparseDataLength;
+    WORD Reserved;
+    WORD SubstituteNameOffset;
+    WORD SubstituteNameLength;
+    WORD PrintNameOffset;
+    WORD PrintNameLength;
+    WCHAR PathBuffer[1];
+} tampon_jonction;
+
+static int jonction(const wchar_t *dossier, const wchar_t *cible)
+{
+    wchar_t nt[MAX_PATH + 8];
+    size_t n, octets, taille;
+    tampon_jonction *b;
+    HANDLE h;
+    DWORD ret = 0;
+    BOOL ok;
+    if (swprintf(nt, MAX_PATH + 8, L"\\??\\%ls", cible) < 0) return 0;
+    n = wcslen(nt);
+    octets = n * sizeof(wchar_t);
+    taille = offsetof(tampon_jonction, PathBuffer) + octets + 2 * sizeof(wchar_t);
+    b = (tampon_jonction *)calloc(1, taille);
+    if (!b) return 0;
+    b->ReparseTag = IO_REPARSE_TAG_MOUNT_POINT;
+    b->ReparseDataLength = (WORD)(taille - offsetof(tampon_jonction, SubstituteNameOffset));
+    b->SubstituteNameOffset = 0;
+    b->SubstituteNameLength = (WORD)octets;
+    b->PrintNameOffset = (WORD)(octets + sizeof(wchar_t));
+    b->PrintNameLength = 0;
+    memcpy(b->PathBuffer, nt, octets);
+    h = CreateFileW(dossier, GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    ok = h != INVALID_HANDLE_VALUE
+      && DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, b, (DWORD)taille, NULL, 0, &ret, NULL);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    free(b);
+    return ok != 0;
+}
+
+/* Le dossier des reglages remplace par une jonction vers un dossier qui contient reglages.json et commande.json :
+   rien n'y est lu (valeurs par defaut, aucune commande). */
+static void test_jonction(void)
+{
+    wchar_t racine[MAX_PATH], sous[MAX_PATH], cible[MAX_PATH], longue[MAX_PATH], f[MAX_PATH];
+    reglages r;
+    commande c, c2;
+    swprintf(racine, MAX_PATH, L"%ls\\jonction", dir);
+    swprintf(sous, MAX_PATH, L"%ls\\reglages", racine);
+    swprintf(cible, MAX_PATH, L"%ls\\cible", racine);
+    CreateDirectoryW(racine, NULL);
+    CreateDirectoryW(cible, NULL);
+    CreateDirectoryW(sous, NULL);
+    df_dossier(racine);
+    /* reglages et commande valables, ecrits dans la cible avant la jonction */
+    rg_defauts(&r);
+    r.lissage = 20;
+    CHECK(df_ecrire_reglages(&r) == 0 && ecrire_cmd(CMD_PROPOSER, 0, &c));
+    CHECK(df_lire_reglages(&r) == 0 && r.lissage == 20 && df_prendre_commande(&c2, 0) == 1);
+    {
+        static const wchar_t *const noms[] = {L"reglages.json", L"commande.json"};
+        size_t i;
+        for (i = 0; i < 2; i++) {
+            wchar_t de[MAX_PATH], vers[MAX_PATH];
+            swprintf(de, MAX_PATH, L"%ls\\%ls", sous, noms[i]);
+            swprintf(vers, MAX_PATH, L"%ls\\%ls", cible, noms[i]);
+            CHECK(MoveFileExW(de, vers, MOVEFILE_REPLACE_EXISTING));
+        }
+    }
+    if (GetLongPathNameW(cible, longue, MAX_PATH) == 0) wcscpy(longue, cible);
+    CHECK(jonction(sous, longue));
+    /* les fichiers sont visibles a travers la jonction, mais refuses */
+    swprintf(f, MAX_PATH, L"%ls\\reglages.json", sous);
+    CHECK(GetFileAttributesW(f) != INVALID_FILE_ATTRIBUTES);
+    memset(&r, 0x55, sizeof r);
+    CHECK(df_lire_reglages(&r) == 0 && r.lissage == 60);
+    CHECK(df_prendre_commande(&c2, 0) == 0);
+    RemoveDirectoryW(sous);                             /* la jonction seulement */
+    swprintf(f, MAX_PATH, L"%ls\\reglages.json", cible);
+    DeleteFileW(f);
+    swprintf(f, MAX_PATH, L"%ls\\commande.json", cible);
+    DeleteFileW(f);
+    RemoveDirectoryW(cible);
+    RemoveDirectoryW(racine);
+    df_dossier(dir);
 }
 
 static void test_etat(void)
@@ -312,6 +412,28 @@ static int journal_au_dela_de_1Mo_devient_old(void)
     free(s);
     return accent && existe(L"journal.log.old") && taille(L"journal.log.old") < JR_MAX_OCTETS
         && taille(L"journal.log.old") > JR_MAX_OCTETS / 2;
+}
+
+/* journal du module (journal.log, dossier du module), de la fenetre (journal-fenetre.log, dossier des reglages),
+   ou aucun */
+static void test_journal_cibles(void)
+{
+    char *s;
+    efface(L"journal.log");
+    efface(L"journal-fenetre.log");
+    jr_choisir(JR_FENETRE);
+    jr_ecrire("appli", "ligne de la fen\xc3\xaatre");
+    jr_choisir(JR_AUCUN);
+    jr_ecrire("appli", "ligne perdue");
+    jr_choisir(JR_MODULE);
+    CHECK(!existe(L"journal.log"));
+    s = lire_brut(L"journal-fenetre.log");
+    CHECK(s && strstr(s, " appli [") && strstr(s, "ligne de la fen\xc3\xaatre\r\n") && !strstr(s, "perdue"));
+    free(s);
+    jr_ecrire("module", "ligne du module");
+    s = lire_brut(L"journal.log");
+    CHECK(s && strstr(s, "ligne du module\r\n"));
+    free(s);
 }
 
 static void test_journal(void)
@@ -490,8 +612,10 @@ int main(void)
     test_pixels();
     test_commande();
     test_commande_abimee();
+    test_jonction();
     test_etat();
     test_journal();
+    test_journal_cibles();
     test_uvc();
     supprime_dossier();
     df_dossier(NULL);

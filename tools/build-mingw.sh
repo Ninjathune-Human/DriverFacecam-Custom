@@ -33,7 +33,7 @@ rm -rf "$OBJ" "$RC"
 mkdir -p "$OBJ/dll" "$OBJ/exe" "$RC/res"
 
 # 1. FacecamVCam.dll : meme liste de sources que DLL_C dans build.cmd et tools/check-mingw.sh
-DLL_C="donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c"
+DLL_C="donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c instpur.c"
 $CXX $CXXFLAGS -c vcam.cpp -o "$OBJ/dll/vcam.o"
 DLL_OBJS="$OBJ/dll/vcam.o"
 for f in $DLL_C; do

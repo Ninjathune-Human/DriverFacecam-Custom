@@ -16,6 +16,11 @@ static wchar_t majuscule(wchar_t c)
     return (c >= L'a' && c <= L'z') ? (wchar_t)(c - L'a' + L'A') : c;
 }
 
+static int vide(const wchar_t *s)
+{
+    return !s || !s[0];
+}
+
 /* 1 si s commence par debut, sans tenir compte de la casse (ASCII). */
 static int commence(const wchar_t *s, const wchar_t *debut)
 {
@@ -171,11 +176,14 @@ int ip_directement_sous(const wchar_t *dossier, const wchar_t *chemin)
     return wcschr(chemin + n + 1, L'\\') == NULL;
 }
 
-int ip_nom_ancien(wchar_t *out, size_t cap, int an, int mois, int jour, int heure, int minute, int seconde)
+int ip_nom_ancien(wchar_t *out, size_t cap, const wchar_t *base, int an, int mois, int jour, int heure, int minute,
+                  int seconde)
 {
     int n;
     if (!out || cap == 0) return -1;
-    n = swprintf(out, cap, L"DriverFacecam.ancien-%04d%02d%02d-%02d%02d%02d", an, mois, jour, heure, minute, seconde);
+    out[0] = 0;
+    if (vide(base)) return -1;
+    n = swprintf(out, cap, L"%ls.ancien-%04d%02d%02d-%02d%02d%02d", base, an, mois, jour, heure, minute, seconde);
     if (n < 0 || (size_t)n >= cap) {
         out[0] = 0;
         return -1;
@@ -235,11 +243,6 @@ static wchar_t *fin_texte(texte *t)
         return NULL;
     }
     return t->s;
-}
-
-static int vide(const wchar_t *s)
-{
-    return !s || !s[0];
 }
 
 static const wchar_t XML_DEBUT[] =

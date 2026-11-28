@@ -1,4 +1,4 @@
-/* journal.c - journal texte journal.log du dossier de donnees (Windows). */
+/* journal.c - journal texte du dossier du module ou du dossier des reglages (Windows). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdarg.h>
@@ -13,6 +13,12 @@
 /* Serialise les ecritures du processus (la bascule vers .old n'est faite qu'une fois). Entre le module et
    l'application, l'ouverture en ajout suffit : chaque ligne est ecrite d'un seul WriteFile. */
 static SRWLOCK verrou = SRWLOCK_INIT;
+static volatile LONG cible = JR_MODULE;
+
+void jr_choisir(jr_cible c)
+{
+    InterlockedExchange(&cible, (LONG)c);
+}
 
 static HANDLE ouvre(const wchar_t *chemin)
 {
@@ -32,8 +38,9 @@ void jr_ecrire(const char *origine, const char *fmt, ...)
     LARGE_INTEGER t;
     DWORD ecrits = 0;
     const DWORD err = GetLastError();
+    const LONG c = InterlockedCompareExchange(&cible, 0, 0);
 
-    if (!fmt) return;
+    if (!fmt || c == JR_AUCUN) return;
     va_start(ap, fmt);
     m = vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
@@ -51,7 +58,10 @@ void jr_ecrire(const char *origine, const char *fmt, ...)
     ligne[n++] = '\r';
     ligne[n++] = '\n';
 
-    if (df_chemin(L"journal.log", chemin, MAX_PATH) != 0 || df_chemin(L"journal.log.old", ancien, MAX_PATH) != 0) {
+    if (c == JR_FENETRE ? df_chemin_reglages(L"journal-fenetre.log", chemin, MAX_PATH) != 0
+                         || df_chemin_reglages(L"journal-fenetre.log.old", ancien, MAX_PATH) != 0
+                       : df_chemin(L"journal.log", chemin, MAX_PATH) != 0
+                         || df_chemin(L"journal.log.old", ancien, MAX_PATH) != 0) {
         SetLastError(err);
         return;
     }

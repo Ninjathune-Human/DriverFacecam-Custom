@@ -83,8 +83,10 @@ int ip_evenement_permis(unsigned long id);
    compte de la casse (ASCII) : ni ailleurs, ni dans un sous-dossier. */
 int ip_directement_sous(const wchar_t *dossier, const wchar_t *chemin);
 
-/* Nom d'un dossier de donnees mis de cote : DriverFacecam.ancien-AAAAMMJJ-HHMMSS. 0, ou -1 (out vide). */
-int ip_nom_ancien(wchar_t *out, size_t cap, int an, int mois, int jour, int heure, int minute, int seconde);
+/* Nom d'un dossier mis de cote : <base>.ancien-AAAAMMJJ-HHMMSS (base : DriverFacecam ou reglages). 0, ou -1
+   (out vide). */
+int ip_nom_ancien(wchar_t *out, size_t cap, const wchar_t *base, int an, int mois, int jour, int heure, int minute,
+                  int seconde);
 
 /* Textes alloues (a liberer avec free), NULL si un argument est vide ou si la memoire manque. */
 /* XML de la tache « reactivation » : ouverture de session de compte, compte en jeton interactif, droits

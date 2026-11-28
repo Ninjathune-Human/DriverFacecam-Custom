@@ -64,6 +64,13 @@ char *cmd_format(const commande *c)
     return jb_take(&b);
 }
 
+int cmd_a_executer(const commande *c, long long derniere_id, long long now_ms)
+{
+    /* id et now_ms positifs : leurs differences ne debordent pas */
+    if (!c || c->type == CMD_AUCUNE || c->id <= 0 || now_ms <= 0 || c->id <= derniere_id) return 0;
+    return c->id >= now_ms ? c->id - now_ms <= CMD_VALIDITE_MS : now_ms - c->id <= CMD_VALIDITE_MS;
+}
+
 static void vals_format(jbuf *b, const char *cle, const image_vals *v)
 {
     jb_key(b, cle);

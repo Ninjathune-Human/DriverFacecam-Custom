@@ -310,9 +310,13 @@ static void securite(void)
     CHECK(!ip_directement_sous(NULL, D L"\\a"));
 
     /* dossier de donnees mis de cote */
-    CHECK(ip_nom_ancien(nom, 64, 2026, 11, 28, 21, 5, 9) == 0);
+    CHECK(ip_nom_ancien(nom, 64, L"DriverFacecam", 2026, 11, 28, 21, 5, 9) == 0);
     CHECK(egal(nom, L"DriverFacecam.ancien-20261128-210509"));
-    CHECK(ip_nom_ancien(nom, 20, 2026, 11, 28, 21, 5, 9) == -1 && nom[0] == 0);
+    CHECK(ip_nom_ancien(nom, 64, L"reglages", 2026, 1, 2, 3, 4, 5) == 0);
+    CHECK(egal(nom, L"reglages.ancien-20260102-030405"));
+    CHECK(ip_nom_ancien(nom, 20, L"DriverFacecam", 2026, 11, 28, 21, 5, 9) == -1 && nom[0] == 0);
+    CHECK(ip_nom_ancien(nom, 64, L"", 2026, 11, 28, 21, 5, 9) == -1 && nom[0] == 0);
+    CHECK(ip_nom_ancien(nom, 64, NULL, 2026, 11, 28, 21, 5, 9) == -1 && nom[0] == 0);
 
     /* evenements de la relance : jamais l'identifiant 1, qui declenche la tache de relance */
     CHECK(IP_EV_GEL == 1);

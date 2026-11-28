@@ -9,7 +9,7 @@
 extern "C" {
 #endif
 
-#define VC_NOM L"Facecam corrigée"
+#define VC_NOM L"Facecam corrig\u00e9e"
 #define VC_CLSID L"{CCCBEE15-27EA-4B2E-AA27-F50B106C08FA}"            /* meme valeur que vcam_decls.h */
 #define VC_ESSAI_CLSID L"{5F3A9C21-7D4E-4B8A-9E61-2C8F0B47D395}"      /* camera de l'essai du 28/11, a retirer */
 

@@ -1,6 +1,7 @@
-/* install.h - installation, desinstallation, reactivation et relance de DriverFacecam (Windows). Journal :
-   journal.log du dossier de donnees (origine « appli »). COM (multithread) doit etre initialise par l'appelant,
-   sauf pour inst_lancer_eleve et inst_lancer. */
+/* install.h - installation, desinstallation, reactivation et relance de DriverFacecam (Windows). Journal (origine
+   « appli ») : celui que le processus a choisi (jr_choisir : dossier du module s'il est eleve, journal de la
+   fenetre sinon, aucun pour la relance). COM (multithread) doit etre initialise par l'appelant, sauf pour
+   inst_lancer_eleve et inst_lancer. */
 #ifndef DFC_INSTALL_H
 #define DFC_INSTALL_H
 
@@ -22,23 +23,24 @@ extern "C" {
 #define INST_ECHEC (-2)         /* inst_lancer_eleve : lancement impossible */
 
 /* Installation complete (processus eleve), dans l'ordre de la conception : Windows 11 2022, retrait de l'essai,
-   copie de l'exe et de la DLL, enregistrement COM, dossier de donnees, source d'evenements, taches, raccourci et
-   entree de desinstallation. sid : SID texte de l'utilisateur qui a lance l'installation (compte de la tache de
+   copie de l'exe et de la DLL, enregistrement COM, dossier du module et dossier des reglages (droits poses a la
+   creation), source d'evenements, taches, raccourci et entree de desinstallation. sid : SID texte de l'utilisateur qui a lance l'installation (compte de la tache de
    reactivation), ou NULL pour l'utilisateur du processus. Les erreurs sont affichees. 0 si installe. */
 int inst_installer(const wchar_t *sid);
 
 /* Desinstallation (processus eleve) : cameras virtuelles, taches, source d'evenements, enregistrement COM,
    raccourci, entree, fichiers de Program Files (au redemarrage s'ils sont utilises), puis question pour les
-   reglages. 0 si fait. */
+   reglages (dossier des reglages puis dossier du module, fichiers supprimes par des poignees verifiees). 0 si
+   fait. */
 int inst_desinstaller(void);
 
 /* Redeclare « Facecam corrigee » pour l'utilisateur courant. 0 si declaree ou Facecam absente. */
 int inst_reactiver(void);
 
 /* Tache SYSTEM declenchee par un gel (evenement 1) : au plus un redemarrage par 2 minutes (HKLM\SOFTWARE\
-   DriverFacecam, DerniereRelance), pnputil /restart-device sur la Facecam, puis tache de reactivation. N'ecrit
-   rien dans le dossier de donnees : ses etapes vont au journal Application (evenements 2 et suivants). N'affiche
-   rien. 0 si fait ou ignore, 1 sinon. */
+   DriverFacecam, DerniereRelance), pnputil /restart-device sur la Facecam, puis tache de reactivation. Ne touche
+   a aucun des deux dossiers : ses etapes vont au journal Application (evenements 2 et suivants). N'affiche rien.
+   0 si fait ou ignore, 1 sinon. */
 int inst_relancer(void);
 
 /* 1 si Windows 11 2022 (build 22621) ou plus recent (verifie avant la demande des droits, puis par l'installeur). */

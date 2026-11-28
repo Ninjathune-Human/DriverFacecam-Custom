@@ -92,7 +92,8 @@ Outils : modes `Verif`, `Relance`, `Verif3` de `essai/src/setup.cpp`, DLL d'essa
 |---|---|---|
 | `DriverFacecam.exe` | `C:\Program Files\DriverFacecam\` | Fenêtre de réglage, installeur, désinstalleur, réactivation (selon les arguments). |
 | `FacecamVCam.dll` | `C:\Program Files\DriverFacecam\` | Source média de « Facecam corrigée », chargée par le service caméra. |
-| Configuration, journal, étalonnage | `C:\ProgramData\DriverFacecam\` | Écriture autorisée aux utilisateurs et au Service local (droits posés par l'installeur). |
+| Journal, état, étalonnage (pixels chauds) | `C:\ProgramData\DriverFacecam\` (dossier du module) | Écrits par le module (Service local) et par l'installeur ; lecture seule pour les utilisateurs. |
+| Réglages, commandes, journal de la fenêtre | `C:\ProgramData\DriverFacecam\reglages\` (dossier des réglages) | Écrits par la fenêtre (utilisateur) ; le module ne fait qu'y lire, sans suivre de lien. Aucun processus privilégié n'écrit dans un dossier que les utilisateurs peuvent modifier. |
 | Tâche « DriverFacecam : réactivation » | Planificateur de tâches, utilisateur courant | Redéclare la caméra et réapplique les réglages gardés. |
 | Tâche « DriverFacecam : relance » | Planificateur de tâches, SYSTEM | Redémarre la Facecam par logiciel quand le module signale un gel. |
 
@@ -160,7 +161,7 @@ La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la m�
 **À trancher par le constructeur**, en le vérifiant tôt : comment la fenêtre règle la caméra et obtient des images pendant qu'une application utilise « Facecam corrigée » (la vraie Facecam est alors réservée à la caméra virtuelle). Pistes, dans l'ordre :
 
 1. `IMFVirtualCamera::SendCameraProperty`, relayé par le module vers la Facecam, avec un jeu de propriétés maison pour lire les statistiques d'image calculées par le module ;
-2. un échange par fichiers dans ProgramData, que le module relit deux fois par seconde (méthode éprouvée pendant l'essai) ;
+2. un échange par fichiers dans ProgramData, que le module relit deux fois par seconde (méthode éprouvée pendant l'essai) : la fenêtre écrit `reglages.json` et `commande.json` dans le dossier des réglages, que le module lit sans jamais les modifier (une commande porte l'heure de sa demande en ms et n'est exécutée qu'une fois, dans les 15 s) ; le module écrit `etat.json` et `pixels.txt` dans le sien, que la fenêtre lit ;
 3. quand aucune application n'utilise la caméra, la fenêtre l'ouvre elle-même le temps de la mesure.
 
 ### 7.6 Lissage temporel
@@ -172,7 +173,7 @@ La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la m�
 
 ### 7.7 Journal
 
-`C:\ProgramData\DriverFacecam\journal.log`, limité en taille **(Choix de Claude : 1 Mo, puis l'ancien est renommé `.old`)**. Le module y note les démarrages, le nombre d'images par session, les gels, le zoom et les changements de réglage.
+`C:\ProgramData\DriverFacecam\journal.log` (module et installeur), et `reglages\journal-fenetre.log` pour la fenêtre, limités en taille **(Choix de Claude : 1 Mo, puis l'ancien est renommé `.old`)**. Le module y note les démarrages, le nombre d'images par session, les gels, le zoom et les changements de réglage.
 
 ## 8. Fenêtre de réglage
 

@@ -33,7 +33,7 @@ for /f "usebackq tokens=1*" %%a in ("tests\pure.list") do (
 )
 
 rem Tests des modules Windows (donnees, journal, commandes UVC), dans un dossier temporaire
-set "WIN_SRC=donnees.c journal.c uvc.c reglages.c echange.c json.c"
+set "WIN_SRC=donnees.c journal.c uvc.c reglages.c echange.c json.c instpur.c"
 cl %CFLAGS% tests\test_win.c %WIN_SRC% /Fe:tests\bin\test_win.exe /Fo:tests\bin\ /link advapi32.lib
 if errorlevel 1 exit /b 1
 tests\bin\test_win.exe
@@ -42,7 +42,7 @@ if errorlevel 1 exit /b 1
 rem Module de la camera virtuelle : runtime statique (/MT), C en /O2, colle C++ sans exceptions ni RTTI.
 rem Meme liste de sources C que tools/check-mingw.sh.
 set "CXXFLAGS=/nologo /std:c++17 /EHs-c- /GR- /W4 /WX /utf-8 /I. /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE"
-set "DLL_C=donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c"
+set "DLL_C=donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c instpur.c"
 if exist obj\dll rmdir /s /q obj\dll
 mkdir obj\dll
 cl %CFLAGS% /O2 /MT /c %DLL_C% /Fo:obj\dll\

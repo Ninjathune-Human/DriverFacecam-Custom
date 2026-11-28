@@ -20,6 +20,12 @@ int cmd_parse(const char *json, size_t len, commande *c);
 /* {"id":12,"op":"proposer"}. NULL pour CMD_AUCUNE ou si la memoire manque ; a liberer avec free. */
 char *cmd_format(const commande *c);
 
+/* La fenetre ecrit chaque commande avec id = heure Unix en ms ; le module ne modifie jamais le fichier et
+   n'execute une commande qu'une fois : 1 si c est a executer, c'est-a-dire si son id est plus recent que derniere_id
+   (la derniere executee) et s'il date de CMD_VALIDITE_MS au plus (dans un sens ou dans l'autre de now_ms). */
+#define CMD_VALIDITE_MS 15000
+int cmd_a_executer(const commande *c, long long derniere_id, long long now_ms);
+
 typedef struct {
     long long maj;              /* ms Unix, renseigne par l'appelant a l'ecriture */
     int flux;

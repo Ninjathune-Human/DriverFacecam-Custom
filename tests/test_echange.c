@@ -156,10 +156,40 @@ static void test_statut(void)
     CHECK(!etat_frais(NULL, now));
 }
 
+/* commande executee une fois : id (heure Unix en ms posee par la fenetre) plus recent que la derniere executee,
+   et date de 15 s au plus ; le fichier n'est jamais modifie par le module */
+static void test_cmd_a_executer(void)
+{
+    const long long t = 1764360000000LL;           /* 28/11/2025 */
+    commande c;
+    c.id = t;
+    c.type = CMD_PROPOSER;
+    CHECK(CMD_VALIDITE_MS == 15000);
+    CHECK(cmd_a_executer(&c, 0, t));
+    CHECK(cmd_a_executer(&c, t - 1, t + 15000));                             /* 15 s : encore valable */
+    CHECK(!cmd_a_executer(&c, 0, t + 15001));                                /* vieille commande : ignoree */
+    CHECK(!cmd_a_executer(&c, t, t));                                        /* deja executee : pas rejouee */
+    CHECK(!cmd_a_executer(&c, t + 3, t + 10));                               /* plus ancienne que la derniere */
+    CHECK(cmd_a_executer(&c, 0, t - 15000));                                 /* horloge un peu en arriere */
+    CHECK(!cmd_a_executer(&c, 0, t - 15001));                                /* datee de plus de 15 s dans le futur */
+    c.type = CMD_AUCUNE;
+    CHECK(!cmd_a_executer(&c, 0, t));
+    c.type = CMD_ANNULER;
+    c.id = 0;
+    CHECK(!cmd_a_executer(&c, -5, 0));
+    c.id = -9223372036854775807LL - 1;                                       /* extremes : sans debordement */
+    CHECK(!cmd_a_executer(&c, -9223372036854775807LL - 1, t));
+    c.id = 9223372036854775807LL;
+    CHECK(!cmd_a_executer(&c, 0, t));
+    CHECK(!cmd_a_executer(&c, 0, -9223372036854775807LL - 1));
+    CHECK(!cmd_a_executer(NULL, 0, t));
+}
+
 int main(void)
 {
     test_formats();
     test_valeurs_extremes();
     test_statut();
+    test_cmd_a_executer();
     FIN("test_echange");
 }

@@ -1,10 +1,11 @@
 /* install.c - installation, desinstallation, reactivation et relance de DriverFacecam (Windows). Port en C des
    fonctions eprouvees de l'essai (essai/src/setup.cpp) : CreateVcam/Install, StopService, PrepareDataDir,
    RelaunchElevated, InstanceId et RunPnputil.
-   Securite : les dossiers que les utilisateurs peuvent modifier (ProgramData) ne sont traites par un processus
-   eleve qu'a travers une poignee de garde (partage lecture seule, jonction refusee), chaque fichier y est supprime
-   par une poignee verifiee, jamais par son chemin ; la relance (SYSTEM) n'y touche pas du tout et ecrit au journal
-   Application. */
+   Securite : aucun processus eleve ou SYSTEM n'ecrit dans un dossier modifiable par les utilisateurs. L'installeur
+   et le desinstalleur ecrivent dans le dossier du module (lecture seule pour les utilisateurs) ; dans le dossier
+   des reglages (modifiable par les utilisateurs) ils ne font que poser les droits a la creation et supprimer, par
+   des poignees verifiees, les fichiers a la desinstallation. La relance (SYSTEM) ne touche a aucun des deux et note
+   ses etapes au journal Application. */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #if defined(_MSC_VER)
@@ -47,16 +48,17 @@
 #define CLE_SOURCE_ESSAI CLE_JOURNAL L"FacecamVCam-essai"
 #define CLE_DESINSTALLATION L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DriverFacecam"
 #define MESSAGES_EVENEMENTS L"%SystemRoot%\\Microsoft.NET\\Framework64\\v4.0.30319\\EventLogMessages.dll"
-/* Droits du dossier de donnees : SYSTEM et administrateurs tout ; Service local et utilisateurs lisent le dossier et
-   y creent des fichiers, sans pouvoir le supprimer ni le renommer, et modifient les fichiers qu'il contient. */
-#define SDDL_DONNEES L"D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200af;;;LS)(A;OIIO;0x1301bf;;;LS)" \
-                     L"(A;;0x1200af;;;BU)(A;OIIO;0x1301bf;;;BU)"
-/* Cle de la relance : heure du dernier redemarrage, ecrite par SYSTEM ; personne d'autre ne peut l'ecrire */
+/* Droits poses a la creation (rien n'est herite de ProgramData), proprietaire Administrateurs :
+   - dossier du module : SYSTEM et administrateurs tout, Service local (le module) modifier, utilisateurs lire ;
+   - dossier des reglages : SYSTEM et administrateurs tout, utilisateurs (la fenetre) modifier, Service local lire. */
+#define SDDL_MODULE L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;0x1200a9;;;BU)"
+#define SDDL_REGLAGES L"O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;BU)(A;OICI;0x1200a9;;;LS)"
+/* Cle de la relance : heure du dernier redemarrage, ecrite par SYSTEM ; personne d'autre ne peut l'ecrire. Sans
+   heritage (pas de sous-cle) : SetSecurityInfo n'a rien a propager. */
 #define CLE_DRIVER L"SOFTWARE\\DriverFacecam"
 #define VALEUR_RELANCE L"DerniereRelance"
-#define SDDL_CLE_DRIVER L"D:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)"
+#define SDDL_CLE_DRIVER L"O:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)"
 #define JOURNAL_TEXTE L"C:\\ProgramData\\DriverFacecam\\journal.log"
-#define SANS_JOURNAL L"\\\\.\\NUL"        /* dossier du journal qui n'ecrit nulle part */
 #define REFUS_DOSSIER ERROR_BAD_PATHNAME  /* garder_dossier : jonction ou fichier a la place du dossier */
 
 #define RES_DLL 102
@@ -288,10 +290,13 @@ int inst_lancer(const wchar_t *exe, const wchar_t *args, DWORD attente_ms, DWORD
 
 /* --- Fichiers par poignee ----------------------------------------------------------------------------- */
 
-/* Garde d'un dossier pour le travail eleve : poignee qui liste le dossier (acces de lecture, donc soumis au
-   partage), partagee en lecture seulement, sans suivre de point de reanalyse. Tant qu'elle reste ouverte, personne
-   ne peut renommer, supprimer ni remplacer le dossier (par une jonction vers System32...). Une jonction ou un
-   fichier a sa place est refuse (REFUS_DOSSIER). plus : droits en plus (securite du dossier). */
+/* Garde d'un dossier pendant une operation precise (droits, suppressions) : poignee qui liste le dossier (acces de
+   lecture, donc soumis au partage), partagee en lecture seulement, sans suivre de point de reanalyse : tant qu'elle
+   reste ouverte, personne ne peut renommer ni supprimer le dossier. Elle n'empeche pas d'en faire une jonction
+   s'il est vide (FSCTL_SET_REPARSE_POINT avec le seul droit d'ecrire ses attributs) : aucune ecriture n'est donc
+   faite par chemin dans un dossier modifiable par les utilisateurs, chaque fichier y est ouvert sans suivre de lien
+   et son chemin final verifie. Une jonction ou un fichier a la place du dossier est refuse (REFUS_DOSSIER).
+   plus : droits en plus (securite du dossier). A lacher avant toute attente ou boite de message. */
 static HANDLE garder_dossier(const wchar_t *dossier, DWORD plus)
 {
     BY_HANDLE_FILE_INFORMATION i;
@@ -435,7 +440,8 @@ static int supprimer_dans(const wchar_t *dossier, const wchar_t *final_dossier, 
     return rc;
 }
 
-/* Supprime le dossier s'il est vide, par une poignee (jamais une jonction). 0, ou -1. */
+/* Supprime le dossier s'il est vide, par une poignee qui ne suit pas de lien : une jonction a sa place est
+   supprimee elle-meme (le lien, jamais sa cible). 0, ou -1. */
 static int supprimer_dossier_vide(const wchar_t *dossier)
 {
     BY_HANDLE_FILE_INFORMATION i;
@@ -447,7 +453,6 @@ static int supprimer_dossier_vide(const wchar_t *dossier)
     if (h == INVALID_HANDLE_VALUE) return -1;
     d.supprimer = TRUE;
     if (GetFileInformationByHandle(h, &i) && (i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)
-        && !(i.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
         && SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof d))   /* refuse si le dossier n'est pas vide */
         rc = 0;
     CloseHandle(h);
@@ -468,8 +473,9 @@ static int vider_dossier(const wchar_t *dossier, int (*filtre)(const wchar_t *no
     int traites = 0, reportes = 0;
     HANDLE garde = garder_dossier(dossier, 0);
     if (garde == INVALID_HANDLE_VALUE) {
-        if (GetLastError() == REFUS_DOSSIER)
-            jr_ecrire(ORIGINE, "  %s : jonction ou fichier, laissé tel quel", u8(dossier, a, sizeof a));
+        if (GetLastError() == REFUS_DOSSIER)                   /* jonction : le lien est supprime, pas sa cible */
+            jr_ecrire(ORIGINE, "  %s : jonction ou fichier, %s", u8(dossier, a, sizeof a),
+                      supprimer_dossier_vide(dossier) == 0 ? "lien supprimé" : "laissé tel quel");
         return -1;
     }
     if (chemin_final(garde, final, CHEMIN_MAX) != 0) {
@@ -599,69 +605,108 @@ static int proprietaire_sur(HANDLE h)
     return ok;
 }
 
-/* Renomme a cote, par une poignee, ce qui occupe la place du dossier de donnees (dossier d'un autre proprietaire,
-   jonction ou fichier) : DriverFacecam.ancien-<horodatage>, dont le nom est rendu dans nom. 0, ou le code. */
-static DWORD mettre_de_cote(wchar_t *nom, size_t cap)
+/* 1 si le dossier de la poignee (ouverte avec READ_CONTROL) a deja exactement ce proprietaire et cette DACL
+   protegee : rien a reposer (SetSecurityInfo propagerait les ACE heritables aux fichiers et sous-dossiers deja
+   la). */
+static int droits_identiques(HANDLE h, PSID proprietaire, const ACL *dacl)
+{
+    PSID p = NULL;
+    PACL d = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    SECURITY_DESCRIPTOR_CONTROL c = 0;
+    DWORD rev = 0;
+    int ok;
+    if (GetSecurityInfo(h, SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION, &p, NULL, &d, NULL,
+                        &sd) != ERROR_SUCCESS)
+        return 0;
+    ok = p && d && EqualSid(p, proprietaire) && GetSecurityDescriptorControl(sd, &c, &rev)
+      && (c & SE_DACL_PROTECTED) && d->AclSize == dacl->AclSize && memcmp(d, dacl, dacl->AclSize) == 0;
+    LocalFree(sd);
+    return ok;
+}
+
+/* Renomme a cote, par une poignee qui ne suit pas de lien, ce qui occupe la place de dossier (dossier d'un autre
+   proprietaire, jonction ou fichier) : <base>.ancien-<horodatage>, nom rendu dans nom. 0, ou le code. */
+static DWORD mettre_de_cote(const wchar_t *dossier, const wchar_t *base, wchar_t *nom, size_t cap)
 {
     SYSTEMTIME t;
     HANDLE h;
     DWORD e = 0;
     GetLocalTime(&t);
-    if (ip_nom_ancien(nom, cap, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond) != 0)
+    if (ip_nom_ancien(nom, cap, base, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond) != 0)
         return ERROR_BUFFER_OVERFLOW;
-    h = CreateFileW(DF_DIR, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+    h = CreateFileW(dossier, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
                     FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                     FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) return GetLastError();
-    if (!renommer(h, nom)) e = GetLastError();
-    CloseHandle(h);
+    if (h == INVALID_HANDLE_VALUE) e = GetLastError();
+    else {
+        if (!renommer(h, nom)) e = GetLastError();
+        CloseHandle(h);
+    }
+    if (e) nom[0] = 0;
     return e;
 }
 
-/* Dossier de donnees : cree s'il manque ; s'il est la sans appartenir aux administrateurs ou a SYSTEM (cree
-   d'avance par un utilisateur), ou si une jonction ou un fichier occupe sa place, l'occupant est mis de cote
-   (son nom dans ancien) et un dossier neuf est cree. Droits et proprietaire Administrateurs poses par la poignee de
-   garde (*garde), que l'appelant garde ouverte jusqu'a la fin de son travail puis lache. 0, ou le code. */
-static DWORD preparer_donnees(HANDLE *garde, wchar_t *ancien, size_t cap)
+/* Prepare dossier avec les droits sddl (proprietaire Administrateurs, DACL protegee) :
+   - absent : cree avec ces droits (CreateDirectoryW et son descripteur : rien n'est herite de ProgramData) ;
+   - present, a Administrateurs ou a SYSTEM : droits et proprietaire reposes par la poignee de garde
+     (SetSecurityInfo), lachee aussitot, seulement s'ils different (dossier d'une version anterieure) ;
+   - present a un autre proprietaire, ou jonction ou fichier a sa place, ou droits qui refusent les administrateurs :
+     l'occupant est mis de cote (<base>.ancien-<horodatage>, nom rendu dans ancien) et un dossier neuf est cree.
+   0, ou le code. */
+static DWORD preparer_dossier(const wchar_t *dossier, const wchar_t *sddl, const wchar_t *base, wchar_t *ancien,
+                              size_t cap)
 {
     const DWORD droits = READ_CONTROL | WRITE_DAC | WRITE_OWNER;
+    SECURITY_ATTRIBUTES sa;
     PSECURITY_DESCRIPTOR sd = NULL;
     PACL dacl = NULL;
-    PSID admins = NULL;
+    PSID proprietaire = NULL;
     BOOL present = FALSE, defaut = FALSE;
-    DWORD e;
+    DWORD e = 0;
     int essai;
-    *garde = INVALID_HANDLE_VALUE;
     ancien[0] = 0;
-    for (essai = 0;; essai++) {
-        const BOOL nouveau = CreateDirectoryW(DF_DIR, NULL);
-        if (!nouveau && GetLastError() != ERROR_ALREADY_EXISTS) return GetLastError();
-        *garde = garder_dossier(DF_DIR, droits);
-        if (*garde == INVALID_HANDLE_VALUE) {
-            /* jonction ou fichier, ou dossier dont les droits refusent les administrateurs : mis de cote (le
-               renommage passe par le droit de suppression des administrateurs sur C:\ProgramData) */
-            e = GetLastError();
-            if (e != REFUS_DOSSIER && e != ERROR_ACCESS_DENIED) return e;
-        } else if (nouveau || proprietaire_sur(*garde)) break;
-        else {
-            lacher_dossier(*garde);
-            *garde = INVALID_HANDLE_VALUE;
-        }
-        if (essai > 0) return ERROR_ACCESS_DENIED;            /* recree aussitot par quelqu'un d'autre : abandon */
-        e = mettre_de_cote(ancien, cap);
-        if (e) return e;
-    }
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL_DONNEES, SDDL_REVISION_1, &sd, NULL))
-        return GetLastError();
-    if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaut) || !ConvertStringSidToSidW(L"BA", &admins)) {
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) return GetLastError();
+    if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaut)
+        || !GetSecurityDescriptorOwner(sd, &proprietaire, &defaut)) {
         e = GetLastError();
         LocalFree(sd);
         return e;
     }
-    e = SetSecurityInfo(*garde, SE_FILE_OBJECT,
-                        OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION | UNPROTECTED_DACL_SECURITY_INFORMATION,
-                        admins, NULL, dacl, NULL);
-    LocalFree(admins);
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    for (essai = 0;; essai++) {
+        HANDLE garde;
+        if (CreateDirectoryW(dossier, &sa)) {                      /* neuf, avec ses droits */
+            e = 0;
+            break;
+        }
+        e = GetLastError();
+        if (e != ERROR_ALREADY_EXISTS) break;
+        garde = garder_dossier(dossier, droits);
+        if (garde == INVALID_HANDLE_VALUE) {
+            /* jonction ou fichier, ou dossier dont les droits refusent les administrateurs : mis de cote (le
+               renommage passe par le droit de suppression des administrateurs sur le dossier parent) */
+            e = GetLastError();
+            if (e != REFUS_DOSSIER && e != ERROR_ACCESS_DENIED) break;
+        } else if (proprietaire_sur(garde)) {
+            e = droits_identiques(garde, proprietaire, dacl)
+                    ? 0
+                    : SetSecurityInfo(garde, SE_FILE_OBJECT,
+                                      OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
+                                          | PROTECTED_DACL_SECURITY_INFORMATION,
+                                      proprietaire, NULL, dacl, NULL);
+            lacher_dossier(garde);
+            break;
+        } else lacher_dossier(garde);
+        if (essai > 0) {                                           /* recree aussitot par quelqu'un d'autre */
+            e = ERROR_ACCESS_DENIED;
+            break;
+        }
+        e = mettre_de_cote(dossier, base, ancien, cap);
+        if (e) break;
+    }
     LocalFree(sd);
     return e;
 }
@@ -686,29 +731,38 @@ static void supprimer_cle(const wchar_t *cle)
         jr_ecrire(ORIGINE, "  clé HKLM\\%s : erreur %ld", u8(cle, a, sizeof a), (long)s);
 }
 
-/* Cle HKLM\SOFTWARE\DriverFacecam (heure de la derniere relance), creee au besoin, droits SYSTEM et
-   Administrateurs seulement (reposes a chaque ouverture). */
-static LSTATUS ouvrir_cle_driver(HKEY *k)
+/* Cle HKLM\SOFTWARE\DriverFacecam (heure de la derniere relance), creee au besoin avec ses droits (SYSTEM et
+   Administrateurs seulement, sans heritage). reposer (installeur) : droits reposes sur une cle deja la, et leur
+   echec rendu ; sinon (relance) la cle sert telle quelle. */
+static LSTATUS ouvrir_cle_driver(HKEY *k, int reposer)
 {
+    SECURITY_ATTRIBUTES sa;
     PSECURITY_DESCRIPTOR sd = NULL;
     PACL dacl = NULL;
     BOOL present = FALSE, defaut = FALSE;
-    LSTATUS s = RegCreateKeyExW(HKEY_LOCAL_MACHINE, CLE_DRIVER, 0, NULL, 0,
-                                KEY_QUERY_VALUE | KEY_SET_VALUE | READ_CONTROL | WRITE_DAC, NULL, k, NULL);
-    if (s != ERROR_SUCCESS) return s;
+    DWORD creation = 0;
+    LSTATUS s;
+    *k = NULL;
     if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(SDDL_CLE_DRIVER, SDDL_REVISION_1, &sd, NULL))
-        s = (LSTATUS)GetLastError();
-    else {
+        return (LSTATUS)GetLastError();
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    s = RegCreateKeyExW(HKEY_LOCAL_MACHINE, CLE_DRIVER, 0, NULL, 0,
+                        KEY_QUERY_VALUE | KEY_SET_VALUE | KEY_ENUMERATE_SUB_KEYS | READ_CONTROL
+                            | (reposer ? WRITE_DAC : 0),
+                        &sa, k, &creation);
+    if (s == ERROR_SUCCESS && reposer && creation == REG_OPENED_EXISTING_KEY) {
         if (!GetSecurityDescriptorDacl(sd, &present, &dacl, &defaut)) s = (LSTATUS)GetLastError();
         else s = (LSTATUS)SetSecurityInfo(*k, SE_REGISTRY_KEY,
                                           DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL,
                                           dacl, NULL);
-        LocalFree(sd);
+        if (s != ERROR_SUCCESS) {
+            RegCloseKey(*k);
+            *k = NULL;
+        }
     }
-    if (s != ERROR_SUCCESS) {
-        RegCloseKey(*k);
-        *k = NULL;
-    }
+    LocalFree(sd);
     return s;
 }
 
@@ -1043,7 +1097,8 @@ static DWORD extraire_dll(void)
     return ecrire_fichier(INST_DLL, data, n, CREATE_ALWAYS);
 }
 
-/* Etape 5 : pixels.txt initial (liste de l'essai, 54 points au zoom 100 %) s'il n'existe pas. */
+/* Etape 5 : pixels.txt initial (liste de l'essai, 54 points au zoom 100 %) s'il n'existe pas, dans le dossier du
+   module (que les utilisateurs ne peuvent pas modifier). */
 static DWORD pixels_initiaux(void)
 {
     wchar_t p[MAX_PATH];
@@ -1084,10 +1139,23 @@ static HRESULT creer_taches(const wchar_t *compte)
     return hr;
 }
 
-/* Etapes 2 a 8 ; *garde : le dossier de donnees, garde jusqu'a la fin par l'appelant. */
-static int installer(const wchar_t *sid, unsigned long majeur, unsigned long build, HANDLE *garde)
+/* Mise de cote d'un dossier trouve a un autre proprietaire : journal et avertissement (aucune poignee de garde
+   n'est ouverte a ce moment). */
+static void signaler_ancien(const wchar_t *dossier, const wchar_t *ancien)
 {
-    wchar_t self[MAX_PATH], sid_proc[200], compte[512], erreurs[512], ancien[64];
+    wchar_t m[640];
+    char a[MAX_PATH * 3], b[256];
+    jr_ecrire(ORIGINE, "installation : %s n'appartenait pas aux administrateurs (ou n'était pas un dossier) : mis de "
+                       "côté sous %s, dossier neuf créé", u8(dossier, a, sizeof a), u8(ancien, b, sizeof b));
+    swprintf(m, 640, L"Le dossier %ls n'appartenait pas aux administrateurs : il a \u00e9t\u00e9 renomm\u00e9 en %ls, "
+                     L"et un dossier neuf a \u00e9t\u00e9 cr\u00e9\u00e9.", dossier, ancien);
+    inst_message(MB_ICONWARNING, m);
+}
+
+/* Etapes 2 a 8. */
+static int installer(const wchar_t *sid, unsigned long majeur, unsigned long build)
+{
+    wchar_t self[MAX_PATH], sid_proc[200], compte[512], erreurs[512], ancien[64], ancien_r[64];
     char a[MAX_PATH * 3], b[512];
     DWORD e;
     HRESULT hr;
@@ -1095,23 +1163,19 @@ static int installer(const wchar_t *sid, unsigned long majeur, unsigned long bui
     HKEY k = NULL;
     erreurs[0] = 0;
     if (chemin_exe(self, MAX_PATH) != 0) return echec(L"chemin du programme", GetLastError());
-    /* dossier de donnees prepare des le debut (etape 5) : le journal suit toute l'installation */
-    e = preparer_donnees(garde, ancien, 64);
+    /* dossiers prepares des le debut (etape 5) : le journal du dossier du module suit toute l'installation */
+    e = preparer_dossier(DF_DIR, SDDL_MODULE, L"DriverFacecam", ancien, 64);
     if (e) {
-        df_dossier(SANS_JOURNAL);                     /* dossier refuse : rien n'y est ecrit */
-        return echec(L"dossier de donn\u00e9es " DF_DIR, e);
+        jr_choisir(JR_AUCUN);
+        return echec(L"dossier du module " DF_DIR, e);
     }
     journal_ok = 1;
     jr_ecrire(ORIGINE, "installation de DriverFacecam %s depuis %s (Windows %lu.%lu)", version_app,
               u8(self, a, sizeof a), majeur, build);
-    if (ancien[0]) {
-        wchar_t m[512];
-        jr_ecrire(ORIGINE, "installation : C:\\ProgramData\\DriverFacecam n'appartenait pas aux administrateurs "
-                           "(ou n'était pas un dossier) : mis de côté sous %s, dossier neuf créé", u8(ancien, b, sizeof b));
-        swprintf(m, 512, L"Le dossier C:\\ProgramData\\DriverFacecam n'appartenait pas aux administrateurs : il a "
-                         L"\u00e9t\u00e9 renomm\u00e9 en %ls, et un dossier neuf a \u00e9t\u00e9 cr\u00e9\u00e9.", ancien);
-        inst_message(MB_ICONWARNING, m);
-    }
+    e = preparer_dossier(DF_DIR_REGLAGES, SDDL_REGLAGES, L"reglages", ancien_r, 64);
+    if (e) return echec(L"dossier des r\u00e9glages " DF_DIR_REGLAGES, e);
+    if (ancien[0]) signaler_ancien(DF_DIR, ancien);
+    if (ancien_r[0]) signaler_ancien(DF_DIR_REGLAGES, ancien_r);
     if (!sid) {
         if (inst_sid_courant(sid_proc, 200) != 0) return echec(L"utilisateur courant", GetLastError());
         sid = sid_proc;
@@ -1145,7 +1209,7 @@ static int installer(const wchar_t *sid, unsigned long majeur, unsigned long bui
     s = enregistrer_source();
     jr_ecrire(ORIGINE, "installation : source d'événements DriverFacecam (%ld)", (long)s);
     if (s != ERROR_SUCCESS) avertir(erreurs, 512, L"source d'\u00e9v\u00e9nements", (DWORD)s);
-    s = ouvrir_cle_driver(&k);
+    s = ouvrir_cle_driver(&k, 1);
     jr_ecrire(ORIGINE, "installation : clé HKLM\\SOFTWARE\\DriverFacecam (%ld)", (long)s);
     if (s == ERROR_SUCCESS) RegCloseKey(k);
     else avertir(erreurs, 512, L"cl\u00e9 de la relance", (DWORD)s);
@@ -1175,8 +1239,6 @@ static int installer(const wchar_t *sid, unsigned long majeur, unsigned long bui
 int inst_installer(const wchar_t *sid)
 {
     unsigned long majeur = 0, build = 0;
-    HANDLE garde = INVALID_HANDLE_VALUE;
-    int rc;
     if (!inst_eleve()) {
         inst_message(MB_ICONERROR, L"L'installation demande les droits d'administrateur.");
         return 1;
@@ -1186,9 +1248,7 @@ int inst_installer(const wchar_t *sid)
         inst_message(MB_ICONERROR, L"DriverFacecam demande Windows 11 2022 ou plus r\u00e9cent");
         return 1;
     }
-    rc = installer(sid, majeur, build, &garde);
-    lacher_dossier(garde);
-    return rc;
+    return installer(sid, majeur, build);
 }
 
 /* --- Desinstallation ---------------------------------------------------------------------------------- */
@@ -1199,9 +1259,6 @@ int inst_desinstaller(void)
     ITaskFolder *racine;
     HRESULT hr;
     int oui;
-    /* dossier de donnees garde tant que le journal y est ecrit ; absent ou remplace : journal coupe */
-    HANDLE garde = garder_dossier(DF_DIR, 0);
-    if (garde == INVALID_HANDLE_VALUE) df_dossier(SANS_JOURNAL);
     jr_ecrire(ORIGINE, "désinstallation de DriverFacecam %s", version_app);
     vc_retirer(VC_CLSID);
     vc_retirer(VC_ESSAI_CLSID);                        /* l'essai, s'il est encore declare */
@@ -1223,9 +1280,9 @@ int inst_desinstaller(void)
                       MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES;
     if (oui) jr_ecrire(ORIGINE, "désinstallation terminée, suppression des réglages et de l'étalonnage");
     else jr_ecrire(ORIGINE, "désinstallation terminée, réglages gardés dans C:\\ProgramData\\DriverFacecam");
-    lacher_dossier(garde);
     if (oui) {
-        df_dossier(SANS_JOURNAL);                      /* journal coupe : il recreerait journal.log */
+        jr_choisir(JR_AUCUN);                          /* journal coupe : il recreerait journal.log */
+        vider_dossier(DF_DIR_REGLAGES, NULL, 0);       /* fichiers de la fenetre, verifies un par un */
         vider_dossier(DF_DIR, NULL, 0);                /* journal compris ; un fichier utilise reste */
     }
     return 0;
@@ -1358,7 +1415,7 @@ static unsigned long long derniere_relance(void)
     HKEY k = NULL;
     unsigned long long v = 0;
     DWORD type = 0, taille = sizeof v;
-    if (ouvrir_cle_driver(&k) != ERROR_SUCCESS) return 0;
+    if (ouvrir_cle_driver(&k, 0) != ERROR_SUCCESS) return 0;
     if (RegQueryValueExW(k, VALEUR_RELANCE, NULL, &type, (BYTE *)&v, &taille) != ERROR_SUCCESS || type != REG_QWORD
         || taille != sizeof v)
         v = 0;
@@ -1369,7 +1426,7 @@ static unsigned long long derniere_relance(void)
 static void noter_relance(unsigned long long ms)
 {
     HKEY k = NULL;
-    if (ouvrir_cle_driver(&k) != ERROR_SUCCESS) return;
+    if (ouvrir_cle_driver(&k, 0) != ERROR_SUCCESS) return;
     RegSetValueExW(k, VALEUR_RELANCE, 0, REG_QWORD, (const BYTE *)&ms, sizeof ms);
     RegCloseKey(k);
 }
@@ -1380,9 +1437,9 @@ int inst_relancer(void)
     unsigned long long maintenant;
     HRESULT hr;
     int rc, i;
-    /* SYSTEM, declenchee par un evenement que tout utilisateur peut ecrire : aucun acces au dossier de donnees
-       (modifiable par les utilisateurs), tout est note au journal Application */
-    df_dossier(SANS_JOURNAL);
+    /* SYSTEM, declenchee par un evenement que tout utilisateur peut ecrire : aucun acces aux dossiers, tout est
+       note au journal Application */
+    jr_choisir(JR_AUCUN);
     maintenant = (unsigned long long)df_unix_ms();
     if (!ip_relance_permise(maintenant, derniere_relance())) {
         evenement(EVENTLOG_WARNING_TYPE, IP_EV_IGNOREE,

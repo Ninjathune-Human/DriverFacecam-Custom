@@ -22,7 +22,7 @@ $CXX $CXXFLAGS -c vcam.cpp -o "$OUT/vcam.o"
 echo "mingw OK : vcam.cpp"
 
 # DLL d'essai : sources C du module (meme liste que DLL_C dans build.cmd) et vcam.cpp
-DLL_C="donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c"
+DLL_C="donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c instpur.c"
 OBJS="$OUT/vcam.o"
 for f in $DLL_C; do
     o="$OUT/$(basename "$f" .c).o"
@@ -48,5 +48,5 @@ for d in $DEPS; do
 done
 
 # Tests Windows : edition de liens seulement
-$CC $CFLAGS tests/test_win.c donnees.c journal.c uvc.c reglages.c echange.c json.c -o "$OUT/test_win.exe" -ladvapi32
+$CC $CFLAGS tests/test_win.c donnees.c journal.c uvc.c reglages.c echange.c json.c instpur.c -o "$OUT/test_win.exe" -ladvapi32
 echo "mingw OK : tests/test_win.exe lie"
