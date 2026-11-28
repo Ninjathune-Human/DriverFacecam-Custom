@@ -1,0 +1,40 @@
+/* DriverFacecam.rc - ressources de DriverFacecam.exe : icone (1), module de la camera virtuelle (102), liste
+   initiale des pixels chauds (103), informations de version (APP_VERSION), manifeste.
+   Chemins relatifs au dossier de compilation (build.cmd : la racine du depot ; tools/build-mingw.sh :
+   build/rc, ou les fichiers sont recopies). */
+#include <windows.h>
+#include "version.h"
+
+1 ICON "DriverFacecam.ico"
+102 RCDATA "FacecamVCam.dll"
+103 RCDATA "res/pixels-zoom100.txt"
+CREATEPROCESS_MANIFEST_RESOURCE_ID RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION APP_VERSION_NUM
+PRODUCTVERSION APP_VERSION_NUM
+FILEFLAGSMASK VS_FFI_FILEFLAGSMASK
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040C04B0"
+        BEGIN
+            VALUE "CompanyName", "Ninjathune"
+            VALUE "FileDescription", "DriverFacecam Custom"
+            VALUE "FileVersion", APP_VERSION
+            VALUE "InternalName", "DriverFacecam"
+            VALUE "LegalCopyright", "Licence MIT"
+            VALUE "OriginalFilename", "DriverFacecam.exe"
+            VALUE "ProductName", "DriverFacecam Custom"
+            VALUE "ProductVersion", APP_VERSION
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x040C, 1200
+    END
+END

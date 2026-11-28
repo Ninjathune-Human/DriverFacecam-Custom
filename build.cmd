@@ -1,6 +1,6 @@
 @echo off
-rem build.cmd - compile et lance les tests (purs, puis modules Windows), puis FacecamVCam.dll (MSVC).
-rem Code retour non nul a la premiere erreur. L'application s'ajoute aux taches suivantes.
+rem build.cmd - compile et lance les tests (purs, puis modules Windows), puis FacecamVCam.dll et
+rem DriverFacecam.exe qui la contient (MSVC). Code retour non nul a la premiere erreur.
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
@@ -61,6 +61,38 @@ findstr /i /r /c:"^ .*\.dll" obj\dll\dependances.txt | findstr /i /v /c:"KERNEL3
 for %%f in (obj\dll\autres.txt) do if %%~zf gtr 0 (
     echo FacecamVCam.dll depend de DLL non systeme :
     type obj\dll\autres.txt
+    exit /b 1
+)
+
+rem Application : DriverFacecam.exe, avec FacecamVCam.dll (ci-dessus) en ressource. Runtime statique (/MT),
+rem optimise en taille (/O1), version 1.0.N en CI et 0.0.0 en local. Media Foundation est chargee depuis
+rem System32 a l'execution (mfsys.c) : ni mfplat.lib ni mf.lib ; RtlGetVersion par GetProcAddress : ni ntdll.lib.
+if not defined APP_VERSION set "APP_VERSION=0.0.0"
+set "APP_VERSION_NUM=%APP_VERSION:.=,%,0"
+if exist obj\exe rmdir /s /q obj\exe
+mkdir obj\exe
+rc /nologo /DAPP_VERSION=\"%APP_VERSION%\" /DAPP_VERSION_NUM=%APP_VERSION_NUM% /fo obj\exe\DriverFacecam.res DriverFacecam.rc
+if errorlevel 1 exit /b 1
+set "APP_SRC=DriverFacecam.c install.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c"
+set "APP_LIBS=user32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib mfuuid.lib taskschd.lib setupapi.lib advapi32.lib"
+cl %CFLAGS% /O1 /MT /DAPP_VERSION=\"%APP_VERSION%\" %APP_SRC% obj\exe\DriverFacecam.res /Fe:DriverFacecam.exe /Fo:obj\exe\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS %APP_LIBS%
+if errorlevel 1 exit /b 1
+for %%f in (DriverFacecam.exe) do (
+    echo DriverFacecam.exe : %%~zf octets
+    if %%~zf geq 1048576 (
+        echo DriverFacecam.exe depasse 1 Mo ^(1 048 576 octets^)
+        exit /b 1
+    )
+)
+
+rem Dependances de l'exe : seulement des DLL du systeme, toutes connues de Windows (KnownDLLs)
+dumpbin /nologo /dependents DriverFacecam.exe > obj\exe\dependances.txt
+if errorlevel 1 exit /b 1
+type obj\exe\dependances.txt
+findstr /i /r /c:"^ .*\.dll" obj\exe\dependances.txt | findstr /i /v /c:"KERNEL32.dll" /c:"ADVAPI32.dll" /c:"USER32.dll" /c:"SHELL32.dll" /c:"ole32.dll" /c:"OLEAUT32.dll" /c:"SETUPAPI.dll" > obj\exe\autres.txt
+for %%f in (obj\exe\autres.txt) do if %%~zf gtr 0 (
+    echo DriverFacecam.exe depend de DLL non systeme :
+    type obj\exe\autres.txt
     exit /b 1
 )
 

@@ -1,5 +1,5 @@
-# Compile et teste DriverFacecam Custom sur un runner Windows a chaque poussee.
-# La publication (version, tag deploye) s'ajoute plus tard.
+# Compile et teste DriverFacecam Custom sur un runner Windows a chaque poussee, et garde DriverFacecam.exe
+# en artefact (essais sur le PC avant publication). La publication (version, tag deploye) s'ajoute plus tard.
 name: Release
 
 on:
@@ -27,3 +27,10 @@ jobs:
         env:
           APP_VERSION: 1.0.${{ github.run_number }}
         run: call build.cmd
+
+      - name: Garder DriverFacecam.exe en artefact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DriverFacecam-1.0.${{ github.run_number }}
+          path: DriverFacecam.exe
+          if-no-files-found: error

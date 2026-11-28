@@ -15,3 +15,6 @@ essai/livraison/
 
 # Brouillons du pilotage
 .superpowers/
+
+# Construction MinGW (tools/build-mingw.sh)
+build/

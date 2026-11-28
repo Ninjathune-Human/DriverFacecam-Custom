@@ -1,7 +1,7 @@
 #!/bin/sh
 # check-mingw.sh - verifie que le code Windows compile sans avertissement (MinGW) et que tout se lie :
 # FacecamVCam.dll d'essai (meme liste de sources que build.cmd) et tests/test_win.exe (non lance : CI).
-# La reference reste MSVC en CI (build.cmd).
+# La reference reste MSVC en CI (build.cmd). L'exe complet se construit avec tools/build-mingw.sh.
 set -e
 cd "$(dirname "$0")/.."
 CC=x86_64-w64-mingw32-gcc
@@ -14,7 +14,7 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 # Modules Windows et colle C++ : compilation seule
-for f in journal.c donnees.c uvc.c tests/test_win.c; do
+for f in journal.c donnees.c uvc.c tests/test_win.c instpur.c mfsys.c facecam.c vcamreg.c install.c DriverFacecam.c; do
     $CC $CFLAGS -c "$f" -o "$OUT/check.o"
     echo "mingw OK : $f"
 done
