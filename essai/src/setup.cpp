@@ -4,7 +4,7 @@
 //   FacecamVCamSetup install | remove
 //   FacecamVCamSetup snap2                     2 images (avec / sans masquage) en une seule session
 //   FacecamVCamSetup cycles <facecam|virtuelle> <n>   n demarrages/arrets pour detecter les gels
-//   FacecamVCamSetup verif                     verifications guidees (journal verif.log)
+//   FacecamVCamSetup verif                     verifications guidees (administrateur, journal verif.log)
 //   FacecamVCamSetup relance                   gel provoque puis redemarrage logiciel (administrateur)
 // Si plus aucune image n'arrive pendant 6 s, l'outil s'arrete avec le code 3 (camera gelee),
 // sauf en mode relance ou le gel est attendu : il est note et le test continue.
@@ -28,6 +28,7 @@
 #include <cmath>
 #include "vcam_decls.h"
 #include <ksmedia.h>
+#include "ksalt.h"
 #include "log.h"
 
 static const wchar_t* g_logName = L"setup";     // « verif » pour les modes verif et relance
@@ -448,10 +449,14 @@ static int Cycles(const std::wstring& kind, int n) {
             Reader r;
             HRESULT hr = r.Open(link, false);
             if (SUCCEEDED(hr)) hr = r.Read(30, nullptr);
-            if (FAILED(hr)) { Watch(false); Out(L"ECHEC au demarrage %d : 0x%08lx", i, (unsigned long)hr); return 3; }
+            if (FAILED(hr)) {
+                Watch(false);
+                Out(L"%lsECHEC au demarrage %d : 0x%08lx", Mine() ? L"" : L"(fil abandonne apres le gel) ", i, (unsigned long)hr);
+                return 3;
+            }
         }
         Watch(false);
-        Out(L"  demarrage %d/%d : OK en %.1f s", i, n, (GetTickCount64() - t0) / 1000.0);
+        Out(L"  %lsdemarrage %d/%d : OK en %.1f s", Mine() ? L"" : L"(fil abandonne apres le gel) ", i, n, (GetTickCount64() - t0) / 1000.0);
         Sleep(200);
     }
     Out(L"OK : %d demarrages sans gel sur %ls.", n, kind.c_str());
@@ -563,6 +568,7 @@ enum { kBright = 0, kZoom = 3, kNumCtls = 5 };
 
 struct CtlInfo {
     bool rangeOk = false, defOk = false, curOk = false;
+    bool rangeUnsure = false, defUnsure = false;        // reponse lue mais disposition non reconnue
     LONG mn = 0, mx = 0, step = 0, def = 0, cur = 0;
     ULONG flags = 0;
     int reads = 0;
@@ -593,20 +599,59 @@ static void LogHex(const BYTE* b, ULONG n) {
     }
 }
 
+// Disposition d'une reponse BASICSUPPORT ou DEFAULTVALUES : description puis en-tete(s) de membres
+// (habituel), en-tete(s) de membres seul(s), ou non reconnue (incoherente ou ambigue).
+enum class Layout { Description, Bare, Unknown };
+static const wchar_t* LayoutName(Layout l) {
+    return l == Layout::Description ? L"description + en-tete(s) de membres"
+         : l == Layout::Bare ? L"en-tete(s) de membres seul(s), sans description" : L"non reconnue";
+}
+
+// En-tete de membres plausible, membres compris, contenu dans len octets.
+static bool ValidHeader(const BYTE* b, ULONG len) {
+    if (len < sizeof(KSPROPERTY_MEMBERSHEADER)) return false;
+    const KSPROPERTY_MEMBERSHEADER* h = (const KSPROPERTY_MEMBERSHEADER*)b;
+    return h->MembersFlags >= KSPROPERTY_MEMBER_RANGES && h->MembersFlags <= KSPROPERTY_MEMBER_VALUES &&
+           h->MembersSize >= sizeof(LONG) && h->MembersSize <= 64 && h->MembersCount >= 1 && h->MembersCount <= 8 &&
+           sizeof *h + (ULONGLONG)h->MembersSize * h->MembersCount <= len;
+}
+
+static Layout DetectLayout(const BYTE* b, ULONG len) {
+    bool desc = false;
+    if (len >= sizeof(KSPROPERTY_DESCRIPTION)) {
+        const KSPROPERTY_DESCRIPTION* d = (const KSPROPERTY_DESCRIPTION*)b;
+        if (d->MembersListCount == 0) desc = d->DescriptionSize == len;          // description sans membres
+        else desc = d->MembersListCount <= 8 && ValidHeader(b + sizeof *d, len - (ULONG)sizeof *d);
+    }
+    bool bare = ValidHeader(b, len);
+    if (desc && bare) return Layout::Unknown;               // deux lectures possibles : aucune n'est retenue
+    return desc ? Layout::Description : bare ? Layout::Bare : Layout::Unknown;
+}
+
 // Membres d'une reponse BASICSUPPORT ou DEFAULTVALUES : plages, pas, valeur par defaut.
+// Disposition non reconnue : rien n'est retenu, seuls les octets sont au journal.
 static void ParseMembers(const BYTE* b, ULONG len, bool defaults, CtlInfo& o) {
-    if (len < sizeof(KSPROPERTY_DESCRIPTION)) return;
-    const KSPROPERTY_DESCRIPTION* d = (const KSPROPERTY_DESCRIPTION*)b;
-    LogOnly(L"      acces 0x%lx, description %lu o, %lu liste(s) de membres", (unsigned long)d->AccessFlags,
-            (unsigned long)d->DescriptionSize, (unsigned long)d->MembersListCount);
-    ULONG off = sizeof *d;
-    for (ULONG i = 0; i < d->MembersListCount && off + sizeof(KSPROPERTY_MEMBERSHEADER) <= len; ++i) {
+    Layout lay = DetectLayout(b, len);
+    ULONG off = 0, lists = 8;
+    if (lay == Layout::Description) {
+        const KSPROPERTY_DESCRIPTION* d = (const KSPROPERTY_DESCRIPTION*)b;
+        LogOnly(L"      disposition : %ls ; acces 0x%lx, description %lu o, %lu liste(s) de membres", LayoutName(lay),
+                (unsigned long)d->AccessFlags, (unsigned long)d->DescriptionSize, (unsigned long)d->MembersListCount);
+        off = sizeof *d; lists = d->MembersListCount;
+    } else {
+        LogOnly(L"      disposition : %ls", LayoutName(lay));
+    }
+    if (lay == Layout::Unknown) {
+        (defaults ? o.defUnsure : o.rangeUnsure) = true;
+        LogOnly(L"      reponse non interpretee : %ls incertain(e), rien n'est retenu", defaults ? L"defaut" : L"plage");
+        return;
+    }
+    for (ULONG i = 0; i < lists && ValidHeader(b + off, len - off); ++i) {
         const KSPROPERTY_MEMBERSHEADER* h = (const KSPROPERTY_MEMBERSHEADER*)(b + off);
         off += sizeof *h;
         LogOnly(L"      membres : type %lu, taille %lu, nombre %lu, drapeaux 0x%lx", (unsigned long)h->MembersFlags,
                 (unsigned long)h->MembersSize, (unsigned long)h->MembersCount, (unsigned long)h->Flags);
-        if (!h->MembersSize) continue;
-        for (ULONG k = 0; k < h->MembersCount && off + h->MembersSize <= len; ++k, off += h->MembersSize) {
+        for (ULONG k = 0; k < h->MembersCount; ++k, off += h->MembersSize) {
             const BYTE* m = b + off;
             if (h->MembersFlags == KSPROPERTY_MEMBER_STEPPEDRANGES && h->MembersSize >= sizeof(KSPROPERTY_STEPPING_LONG)) {
                 const KSPROPERTY_STEPPING_LONG* s = (const KSPROPERTY_STEPPING_LONG*)m;
@@ -646,19 +691,21 @@ static HRESULT Support(IKsControl* ks, const Ctl& c, ULONG type, CtlInfo& o) {
         if (ret > size) ret = size;
         LogHex(buf.data(), ret);
         const KSPROPERTY_DESCRIPTION* d = ret >= sizeof(KSPROPERTY_DESCRIPTION) ? (const KSPROPERTY_DESCRIPTION*)buf.data() : nullptr;
-        if (pass == 0 && d && d->DescriptionSize > size && d->DescriptionSize <= 4096) { size = d->DescriptionSize; continue; }
+        if (pass == 0 && d && d->MembersListCount >= 1 && d->MembersListCount <= 8 && d->DescriptionSize > size &&
+            d->DescriptionSize <= 4096) { size = d->DescriptionSize; continue; }
         ParseMembers(buf.data(), ret, defaults, o);
         break;
     }
     return hr;
 }
 
-// Plage, pas, defaut, puis 10 lectures GET (HRESULT et tailles au journal).
+// Plage, pas, defaut, puis 10 lectures GET (HRESULT et tailles au journal). A la premiere
+// erreur, et une fois pour le zoom meme sans erreur, les dispositions de secours sont essayees.
 static void ProbeCtl(IKsControl* ks, const Ctl& c, CtlInfo& o) {
     LogOnly(L"  --- %ls ---", c.name);
     HRESULT hb = Support(ks, c, KSPROPERTY_TYPE_BASICSUPPORT, o);
     HRESULT hd = Support(ks, c, KSPROPERTY_TYPE_DEFAULTVALUES, o);
-    HRESULT last = S_OK;
+    HRESULT last = S_OK, alt = S_OK; bool altTried = false; LONG altVal = 0;
     for (int i = 1; i <= 10; ++i) {
         CtlProp p; ULONG ret = 0;
         HRESULT hr = GetCtl(ks, c, p, ret);
@@ -668,20 +715,31 @@ static void ProbeCtl(IKsControl* ks, const Ctl& c, CtlInfo& o) {
         if (SUCCEEDED(hr)) {
             ++o.reads;
             if (!o.curOk) { o.curOk = true; o.cur = p.Value; o.flags = p.Flags; }
-        } else last = hr;
+        } else {
+            last = hr;
+            if (!altTried) { altTried = true; alt = KsGetAlternatives(ks, *c.set, c.id, &altVal, LogOnly, c.name); }
+        }
         Sleep(100);
     }
-    wchar_t rng[96], def[64], cur[96];
+    if (!altTried && c.set == &kCamCtrl && c.id == KSPROPERTY_CAMERACONTROL_ZOOM) {
+        LogOnly(L"    %ls lu sans erreur : dispositions de secours essayees une fois pour comparaison", c.name);
+        KsGetAlternatives(ks, *c.set, c.id, &altVal, LogOnly, c.name);
+    }
+    wchar_t rng[96], def[96], cur[96], sec[64] = {};
     if (o.rangeOk) _snwprintf(rng, 95, L"plage %ld a %ld, pas %ld", (long)o.mn, (long)o.mx, (long)o.step);
     else if (FAILED(hb)) _snwprintf(rng, 95, L"plage illisible (0x%08lx)", (unsigned long)hb);
+    else if (o.rangeUnsure) _snwprintf(rng, 95, L"plage incertaine (disposition non reconnue, voir verif.log)");
     else _snwprintf(rng, 95, L"plage non fournie");
-    if (o.defOk) _snwprintf(def, 63, L"defaut %ld", (long)o.def);
-    else if (FAILED(hd)) _snwprintf(def, 63, L"defaut illisible (0x%08lx)", (unsigned long)hd);
-    else _snwprintf(def, 63, L"defaut non fourni");
+    if (o.defOk) _snwprintf(def, 95, L"defaut %ld", (long)o.def);
+    else if (FAILED(hd)) _snwprintf(def, 95, L"defaut illisible (0x%08lx)", (unsigned long)hd);
+    else if (o.defUnsure) _snwprintf(def, 95, L"defaut incertain (disposition non reconnue, voir verif.log)");
+    else _snwprintf(def, 95, L"defaut non fourni");
     if (o.curOk) _snwprintf(cur, 95, L"valeur %ld (%ls)", (long)o.cur, Mode(o.flags));
     else _snwprintf(cur, 95, L"lecture impossible (0x%08lx)", (unsigned long)last);
-    rng[95] = 0; def[63] = 0; cur[95] = 0;
-    Out(L"  %ls : %ls, %ls ; lectures %d/10 OK, %ls", c.name, rng, def, o.reads, cur);
+    if (altTried && SUCCEEDED(alt)) _snwprintf(sec, 63, L" ; secours : valeur %ld", (long)altVal);
+    else if (altTried) _snwprintf(sec, 63, L" ; secours en echec (0x%08lx)", (unsigned long)alt);
+    rng[95] = 0; def[95] = 0; cur[95] = 0; sec[63] = 0;
+    Out(L"  %ls : %ls, %ls ; lectures %d/10 OK, %ls%ls", c.name, rng, def, o.reads, cur, sec);
 }
 
 // Lit des images pendant ms millisecondes ; garde la derniere.
@@ -781,9 +839,10 @@ static void LogXml(const std::wstring& x) {
     }
 }
 
-// Copie au journal les evenements Kernel-PnP des 3 dernieres minutes qui citent VID_0FD9.
-static void CopyPnpEvents() {
-    const wchar_t* xpath = L"*[System[TimeCreated[timediff(@SystemTime) <= 180000]]]";
+// Copie au journal les evenements Kernel-PnP des windowMs dernieres millisecondes qui citent VID_0FD9.
+static void CopyPnpEvents(ULONGLONG windowMs = 180000) {
+    wchar_t xpath[96];
+    _snwprintf(xpath, 95, L"*[System[TimeCreated[timediff(@SystemTime) <= %lu]]]", (unsigned long)windowMs); xpath[95] = 0;
     LogOnly(L"  journal %ls, requete %ls", kPnpChannel, xpath);
     EVT_HANDLE q = EvtQuery(nullptr, kPnpChannel, xpath, EvtQueryChannelPath | EvtQueryForwardDirection);
     if (!q) { Out(L"  ECHEC lecture du journal %ls : %ls", kPnpChannel, ErrText(GetLastError()).c_str()); return; }
@@ -813,7 +872,7 @@ static void CopyPnpEvents() {
     DWORD e = GetLastError();
     if (e != ERROR_NO_MORE_ITEMS) Out(L"  lecture du journal interrompue : %ls", ErrText(e).c_str());
     EvtClose(q);
-    Out(L"  %d evenement(s) en 3 min dans le journal Kernel-PnP, dont %d citant VID_0FD9", total, kept);
+    Out(L"  %d evenement(s) en %lu s dans le journal Kernel-PnP, dont %d citant VID_0FD9", total, (unsigned long)(windowMs / 1000), kept);
 }
 
 // --- Reglage pendant un flux --------------------------------------------------------------
@@ -919,27 +978,30 @@ static std::wstring InstanceId(const std::wstring& link) {
     return s;
 }
 
-// Verifie l'identifiant aupres du gestionnaire de peripheriques et note son parent.
-static void LogDevNode(const std::wstring& inst) {
+// Verifie l'identifiant aupres du gestionnaire de peripheriques ; rend l'identifiant du parent (vide si illisible).
+static std::wstring ParentId(const std::wstring& inst) {
     DEVINST dn = 0, parent = 0;
     CONFIGRET cr = CM_Locate_DevNodeW(&dn, (DEVINSTID_W)inst.c_str(), CM_LOCATE_DEVNODE_NORMAL);
-    if (cr != CR_SUCCESS) { Out(L"  identifiant inconnu du gestionnaire de peripheriques (CR %lu)", (unsigned long)cr); return; }
+    if (cr != CR_SUCCESS) { Out(L"  identifiant inconnu du gestionnaire de peripheriques (CR %lu)", (unsigned long)cr); return L""; }
     wchar_t id[MAX_DEVICE_ID_LEN + 1] = {};
     cr = CM_Get_Parent(&parent, dn, 0);
     if (cr == CR_SUCCESS) cr = CM_Get_Device_IDW(parent, id, MAX_DEVICE_ID_LEN, 0);
-    if (cr == CR_SUCCESS) Out(L"  peripherique parent : %ls", id);
-    else Out(L"  peripherique parent illisible (CR %lu)", (unsigned long)cr);
+    if (cr != CR_SUCCESS) { Out(L"  peripherique parent illisible (CR %lu)", (unsigned long)cr); return L""; }
+    Out(L"  peripherique parent : %ls", id);
+    return id;
 }
 
 // Lance pnputil /restart-device et recopie sa sortie et son code de retour au journal.
-static void RunPnputil(const std::wstring& inst) {
+// Rend false si pnputil n'a pas pu etre lance ; *code = code de retour (STILL_ACTIVE apres 60 s).
+static bool RunPnputil(const std::wstring& inst, DWORD* code) {
+    *code = STILL_ACTIVE;
     wchar_t sys[MAX_PATH] = {};
     GetSystemDirectoryW(sys, MAX_PATH);
     std::wstring cmd = L"\"" + std::wstring(sys) + L"\\pnputil.exe\" /restart-device \"" + inst + L"\"";
     Out(L"  commande : %ls", cmd.c_str());
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE rd = nullptr, wr = nullptr;
-    if (!CreatePipe(&rd, &wr, &sa, 0)) { Out(L"  ECHEC creation du tuyau : %ls", ErrText(GetLastError()).c_str()); return; }
+    if (!CreatePipe(&rd, &wr, &sa, 0)) { Out(L"  ECHEC creation du tuyau : %ls", ErrText(GetLastError()).c_str()); return false; }
     SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
     STARTUPINFOW si{}; si.cb = sizeof si;
     si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = wr; si.hStdError = wr;
@@ -949,7 +1011,7 @@ static void RunPnputil(const std::wstring& inst) {
     BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
     DWORD ce = ok ? 0 : GetLastError();
     CloseHandle(wr);
-    if (!ok) { Out(L"  ECHEC lancement de pnputil : %ls", ErrText(ce).c_str()); CloseHandle(rd); return; }
+    if (!ok) { Out(L"  ECHEC lancement de pnputil : %ls", ErrText(ce).c_str()); CloseHandle(rd); return false; }
     std::string out; bool done = false;
     for (;;) {
         DWORD avail = 0;
@@ -962,8 +1024,7 @@ static void RunPnputil(const std::wstring& inst) {
         if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) done = true;    // derniere lecture du tuyau
         else if (GetTickCount64() - t0 > 60000) { Out(L"  pnputil ne s'est pas termine en 60 s"); break; }
     }
-    DWORD code = 0;
-    GetExitCodeProcess(pi.hProcess, &code);
+    GetExitCodeProcess(pi.hProcess, code);
     double secs = (GetTickCount64() - t0) / 1000.0;
     std::wstring w;                                         // sortie en UTF-16, sinon dans la page de code de la console
     if (out.size() >= 2 && out[1] == 0) w.assign((const wchar_t*)out.data(), out.size() / 2);
@@ -981,9 +1042,10 @@ static void RunPnputil(const std::wstring& inst) {
         if (!l.empty()) Out(L"  pnputil > %ls", l.c_str());
         a = b + 1;
     }
-    Out(L"  pnputil : code de retour %lu (%ls), en %.1f s", (unsigned long)code,
-        code == STILL_ACTIVE ? L"toujours en cours" : ErrText(code).c_str(), secs);
+    Out(L"  pnputil : code de retour %lu (%ls), en %.1f s", (unsigned long)*code,
+        *code == STILL_ACTIVE ? L"toujours en cours" : ErrText(*code).c_str(), secs);
     CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(rd);
+    return true;
 }
 
 // Lance fn dans un fil et attend sa fin, ou un gel signale par la garde : le fil bloque
@@ -1012,6 +1074,10 @@ static DWORD WINAPI CyclesFacecam(LPVOID) {
     return (DWORD)rc;
 }
 
+// Resultat de la derniere lecture apres redemarrage (ecrit seulement par le fil qui pilote la garde).
+static HRESULT g_readHr = S_OK;
+static double g_readSecs = 0;
+
 // Lecture d'images sur la vraie Facecam apres son redemarrage logiciel.
 static DWORD WINAPI ReadAfterRestart(LPVOID) {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
@@ -1026,13 +1092,53 @@ static DWORD WINAPI ReadAfterRestart(LPVOID) {
             Reader r;
             HRESULT hr = r.Open(link, false);
             if (SUCCEEDED(hr)) hr = r.Read(60, nullptr);
-            if (SUCCEEDED(hr)) Out(L"  60 images lues en %.1f s", (GetTickCount64() - t0) / 1000.0);
-            else { Out(L"  ECHEC lecture apres le redemarrage : 0x%08lx", (unsigned long)hr); rc = 3; }
+            double secs = (GetTickCount64() - t0) / 1000.0;
+            const wchar_t* pre = Mine() ? L"" : L"(fil abandonne d'un essai precedent) ";
+            if (SUCCEEDED(hr)) Out(L"  %ls60 images lues en %.1f s", pre, secs);
+            else { Out(L"  %lsECHEC lecture apres le redemarrage : 0x%08lx", pre, (unsigned long)hr); rc = 3; }
+            if (Mine()) { g_readHr = hr; g_readSecs = secs; }
         }
         Watch(false);
     }
     CoUninitialize();
     return rc;
+}
+
+// Un essai de redemarrage : pnputil sur un identifiant, attente de 5 s, lecture d'images.
+struct Attempt {
+    bool done = false, launched = false, frozen = false, ok = false;
+    std::wstring id;
+    DWORD code = STILL_ACTIVE;
+    int rc = 0;
+    HRESULT hr = S_OK;
+    double secs = 0;
+};
+
+static std::wstring AttemptText(const Attempt& a) {
+    wchar_t pn[96], rd[96];
+    if (!a.launched) _snwprintf(pn, 95, L"pnputil non lance");
+    else if (a.code == STILL_ACTIVE) _snwprintf(pn, 95, L"pnputil sans fin en 60 s");
+    else _snwprintf(pn, 95, L"pnputil code %lu", (unsigned long)a.code);
+    if (a.frozen) _snwprintf(rd, 95, L"GEL, aucune image en 6 s");
+    else if (a.rc == 0) _snwprintf(rd, 95, L"60 images lues en %.1f s", a.secs);
+    else if (a.rc == 1) _snwprintf(rd, 95, L"Facecam introuvable");
+    else _snwprintf(rd, 95, L"ECHEC lecture 0x%08lx", (unsigned long)a.hr);
+    pn[95] = 0; rd[95] = 0;
+    return std::wstring(pn) + L", lecture : " + rd;
+}
+
+static Attempt TryRestart(const wchar_t* tag, const wchar_t* what, const std::wstring& id) {
+    Attempt a; a.done = true; a.id = id;
+    Out(L"  Essai %ls : redemarrage %ls %ls", tag, what, id.c_str());
+    a.launched = RunPnputil(id, &a.code);
+    Out(L"  Essai %ls : attente de 5 s, puis lecture d'images", tag);
+    Sleep(5000);
+    g_readHr = S_OK; g_readSecs = 0;
+    a.rc = RunWatched(ReadAfterRestart, &a.frozen);
+    a.hr = g_readHr; a.secs = g_readSecs;
+    a.ok = !a.frozen && a.rc == 0;
+    Out(L"  Essai %ls (%ls) : %ls", tag, id.c_str(), AttemptText(a).c_str());
+    return a;
 }
 
 // FacecamVCam-Relance : un redemarrage logiciel (pnputil) debloque-t-il une Facecam gelee ?
@@ -1043,26 +1149,40 @@ static int Relance() {
     RegisterEvtSource();
     std::wstring link = FindLink(L"facecam");
     if (link.empty()) { Out(L"ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?"); return 1; }
+    ULONGLONG t0 = GetTickCount64();
     std::wstring inst = InstanceId(link);
     Out(L"  Facecam : %ls", link.c_str());
     Out(L"  identifiant d'instance : %ls", inst.c_str());
-    LogDevNode(inst);
+    std::wstring parent = ParentId(inst);
+    // Le parent n'est redemarre que s'il est la Facecam elle-meme (peripherique USB composite),
+    // jamais un concentrateur USB qui couperait d'autres peripheriques.
+    bool parentIsFacecam = !parent.empty() && Lower(parent) != Lower(inst) && Lower(parent).find(L"vid_0fd9") != std::wstring::npos;
     Out(L"\r\n1/4 Gel provoque par des demarrages repetes de la vraie Facecam");
     bool frozen = false;
     int rc = RunWatched(CyclesFacecam, &frozen);
     if (!frozen && rc == 0) Out(L"  pas de gel en 10 demarrages : le redemarrage logiciel est essaye quand meme");
     else if (!frozen) Out(L"  demarrage en echec (code %d) : traite comme un gel", rc);
-    Out(L"\r\n2/4 Redemarrage logiciel de la Facecam (pnputil)");
-    RunPnputil(inst);
-    Out(L"\r\n3/4 Attente de 5 s, puis lecture d'images");
-    Sleep(5000);
-    bool frozen2 = false;
-    int rc2 = RunWatched(ReadAfterRestart, &frozen2);
-    bool ok = !frozen2 && rc2 == 0;
-    Out(ok ? L"  RESULTAT : la Facecam livre de nouveau des images apres le redemarrage logiciel."
-           : L"  RESULTAT : la Facecam ne livre pas d'images apres le redemarrage logiciel.");
-    Out(L"\r\n4/4 Evenements Kernel-PnP des 3 dernieres minutes");
-    CopyPnpEvents();
+    Out(L"\r\n2/4 Essai A : redemarrage logiciel de la camera (identifiant tire du lien symbolique)");
+    Attempt a = TryRestart(L"A", L"de la camera", inst);
+    Attempt b;
+    Out(L"\r\n3/4 Essai B : redemarrage logiciel du peripherique USB parent");
+    const wchar_t* whyNoB = nullptr;
+    if (a.ok && a.launched && a.code == 0) whyNoB = L"inutile, l'essai A a reussi";
+    else if (!parentIsFacecam) whyNoB = parent.empty() ? L"parent illisible" : L"le parent n'est pas la Facecam (concentrateur USB), il n'est pas redemarre";
+    if (whyNoB) Out(L"  Essai B non fait : %ls", whyNoB);
+    else b = TryRestart(L"B", L"du peripherique USB parent", parent);
+    ULONGLONG window = GetTickCount64() - t0 + 60000;           // tout le test, plus une marge d'une minute
+    if (window < 180000) window = 180000;
+    Out(L"\r\n4/4 Evenements Kernel-PnP depuis le debut du test (%lu s)", (unsigned long)(window / 1000));
+    CopyPnpEvents(window);
+    Out(L"\r\nBilan :");
+    Out(L"  Gel provoque : %ls", frozen ? L"oui" : rc == 0 ? L"non (aucun gel en 10 demarrages)" : L"echec de demarrage");
+    Out(L"  Essai A, camera %ls : %ls", a.id.c_str(), AttemptText(a).c_str());
+    if (b.done) Out(L"  Essai B, peripherique USB parent %ls : %ls", b.id.c_str(), AttemptText(b).c_str());
+    else Out(L"  Essai B, peripherique USB parent : non fait (%ls)", whyNoB);
+    bool ok = a.ok || b.ok;
+    Out(ok ? L"  RESULTAT : la Facecam livre de nouveau des images apres un redemarrage logiciel (essai %ls)."
+           : L"  RESULTAT : la Facecam ne livre pas d'images apres le ou les redemarrages logiciels.", a.ok ? L"A" : L"B");
     if (!ok) Out(L"\r\nDebranche la Facecam, attends 5 secondes et rebranche-la avant de lancer FacecamVCam-Verif.exe.");
     return ok ? 0 : 3;
 }
@@ -1086,7 +1206,8 @@ int wmain(int argc, wchar_t** argv) {
     if ((cmd.empty() || cmd == L"desinstaller") && !IsElevated())
         return RelaunchElevated(cmd.empty() ? L"installer" : L"desinstaller");
     // Relance : source d'evenements dans HKLM et pnputil demandent les droits administrateur.
-    if (cmd == L"relance" && !IsElevated()) return RelaunchElevated(L"relance");
+    // Verif : le journal Kernel-PnP/Configuration peut etre refuse a un simple utilisateur.
+    if ((cmd == L"relance" || cmd == L"verif") && !IsElevated()) return RelaunchElevated(cmd.c_str());
     CreateDirectoryW(kDataDir, nullptr);
     g_freezeEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);

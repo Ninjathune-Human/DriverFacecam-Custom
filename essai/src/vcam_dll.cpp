@@ -12,6 +12,7 @@
 #include <vector>
 #include <string>
 #include "vcam_decls.h"
+#include "ksalt.h"
 #include "mask.h"
 #include "denoise.h"
 #include "log.h"
@@ -622,9 +623,14 @@ private:
         if (SUCCEEDED(hr))
             Log(L"Zoom camera = %ld (GET hr=0x%08lx, propriete et tampon %u o, rendus %lu o)", (long)p.Value,
                 (unsigned long)hr, (unsigned)sizeof p, (unsigned long)ret);
-        else
+        else {
             Log(L"Zoom : lecture impossible 0x%08lx (propriete et tampon %u o, rendus %lu o)", (unsigned long)hr,
                 (unsigned)sizeof p, (unsigned long)ret);
+            LONG v = 0;                                     // trois autres dispositions au plus, sans attente
+            hr = KsGetAlternatives(ks, kCamCtrl, KSPROPERTY_CAMERACONTROL_ZOOM, &v, Log, L"Zoom");
+            if (SUCCEEDED(hr)) Log(L"Zoom camera = %ld (disposition de secours)", (long)v);
+            else Log(L"Zoom : illisible avec toutes les dispositions (dernier hr=0x%08lx)", (unsigned long)hr);
+        }
         ks->Release();
     }
 
