@@ -1464,6 +1464,7 @@ static HRESULT KsGetAlternatives(IKsControl* ks, const GUID& set, ULONG id, LONG
         if (SUCCEEDED(hr) && !got) { got = true; *value = data.Value; }
         last = hr;
     }
+    if (!Mine()) return got ? S_OK : last;              // fil abandonne apres un gel : plus de requete a la camera
     {   // 2. structure complete, donnees = valeur seule (LONG)
         KSPROPERTY_CAMERACONTROL_S prop{}; prop.Property.Set = set; prop.Property.Id = id; prop.Property.Flags = KSPROPERTY_TYPE_GET;
         LONG data = 0; ret = 0;
@@ -1473,6 +1474,7 @@ static HRESULT KsGetAlternatives(IKsControl* ks, const GUID& set, ULONG id, LONG
         if (SUCCEEDED(hr) && !got) { got = true; *value = data; }
         last = hr;
     }
+    if (!Mine()) return got ? S_OK : last;              // idem
     {   // 3. noeud 0 (KSP_NODE, KSPROPERTY_TYPE_TOPOLOGY), propriete et donnees = structure complete
         KSPROPERTY_CAMERACONTROL_NODE_S p{};
         p.NodeProperty.Property.Set = set; p.NodeProperty.Property.Id = id;
