@@ -119,6 +119,21 @@ static void test_formats(void)
     CHECK(etat_parse("{\"version\":1}", 13, &e) == 0 && e.op.type == CMD_AUCUNE && e.images == 0);
 }
 
+static void test_valeurs_extremes(void)
+{
+    etat e;
+    commande c;
+    const char *j1 = "{\"maj\":1e19,\"images\":-1e19,\"zoom\":1e30,\"op\":{\"id\":1e999,\"type\":\"proposer\","
+                     "\"pixels\":-1e30,\"avant\":{\"kelvin\":1e300}}}";
+    const char *j2 = "{\"id\":1e19,\"op\":\"annuler\"}";
+    CHECK(etat_parse(j1, strlen(j1), &e) == 0);
+    CHECK(e.maj == 9223372036854775807LL && e.images == (-9223372036854775807LL - 1));
+    CHECK(e.zoom == 2147483647 && e.op.pixels == (-2147483647 - 1) && e.op.a_avant && e.op.avant.kelvin == 2147483647);
+    CHECK(e.op.id == 9223372036854775807LL);
+    CHECK(cmd_parse(j2, strlen(j2), &c) == 0 && c.id == 9223372036854775807LL && c.type == CMD_ANNULER);
+    CHECK(cmd_parse("{\"id\":-1e999,\"op\":\"annuler\"}", 28, &c) == 0 && c.id == (-9223372036854775807LL - 1));
+}
+
 static void test_statut(void)
 {
     const long long now = 1764331200000LL;
@@ -144,6 +159,7 @@ static void test_statut(void)
 int main(void)
 {
     test_formats();
+    test_valeurs_extremes();
     test_statut();
     FIN("test_echange");
 }

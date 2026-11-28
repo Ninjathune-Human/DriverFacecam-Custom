@@ -155,13 +155,13 @@ static void test_lectures_camera(void)
     CHECK(c.fk.nset == 0 && e.camera_ok);
     pl_free(p);
 
-    /* kelvin illisible : les quatre sont regles */
+    /* kelvin illisible : seul le kelvin est inconnu, mais l'auto est reaffirme en dernier (auto 1) */
     cc_init(&c, &cam); c.fk.fail_get = 1u << CTL_KELVIN;
     r.image = vals(1, 3200, 128, 3);
     p = nouveau(); pl_reglages(p, &r, NULL); pl_debut(p, &cam, 0);
     pl_image(p, &f, &cam, 33);
     pl_etat(p, &e);
-    CHECK(c.fk.nset == 1 && c.fk.log_ctl[0] == CTL_KELVIN && e.camera_ok);   /* seul le kelvin n'est pas connu */
+    CHECK(c.fk.nset == 2 && c.fk.log_ctl[0] == CTL_KELVIN && c.fk.log_ctl[1] == CTL_BB_AUTO && e.camera_ok);
     pl_free(p);
 
     /* tout illisible : les quatre reglees */
@@ -189,6 +189,17 @@ static void test_lectures_camera(void)
     pl_free(p);
 
     CHECK(debut_sans_image_gardee_ne_regle_rien());
+
+    /* auto 1 -> 1 avec un kelvin different : kelvin puis auto reaffirme en dernier */
+    cc_init(&c, &cam);
+    r.image = vals(1, 5600, 128, 3);
+    p = nouveau(); pl_reglages(p, &r, NULL); pl_debut(p, &cam, 0);
+    pl_image(p, &f, &cam, 33);
+    CHECK(c.fk.nset == 2 && c.fk.log_ctl[0] == CTL_KELVIN && c.fk.log_val[0] == 5600);
+    CHECK(c.fk.log_ctl[1] == CTL_BB_AUTO && c.fk.log_val[1] == 1);
+    pl_etat(p, &e);
+    CHECK(e.camera_ok && e.camera.auto_bb == 1 && e.camera.kelvin == 5600);
+    pl_free(p);
 }
 
 static void test_reglages_en_flux(void)
@@ -657,6 +668,184 @@ static int debut_pendant_operation_donne_interrompu(void)
     return ok;
 }
 
+/* Commande recue avant la premiere image : retenue, executee apres la lecture de la camera. */
+static void test_commande_avant_premiere_image(void)
+{
+    cc c; cam_ops cam; pipeline *p = nouveau(); reglages r; frame f; etat e;
+    commande k = cmd(50, CMD_ETALONNER), kp = cmd(51, CMD_PROPOSER);
+
+    /* hors flux : ignoree */
+    cc_init(&c, &cam);
+    pl_commande(p, &k, &cam, 0);
+    pl_etat(p, &e);
+    CHECK(e.op.type == CMD_AUCUNE && c.gets == 0 && c.sets == 0);
+
+    /* (a) etalonner, zoom 9 : le zoom lu est celui d'avant l'etalonnage */
+    c.fk.v[CTL_ZOOM] = 9;
+    pl_debut(p, &cam, 0);
+    pl_commande(p, &k, &cam, 0);
+    pl_etat(p, &e);
+    CHECK(e.op.type == CMD_AUCUNE && c.gets == 0 && c.sets == 0);           /* retenue */
+    f = grande(100);
+    CHECK(pl_image(p, &f, &cam, 10) == 1);
+    pl_etat(p, &e);
+    CHECK(pl_zoom_lu(p) && e.zoom == 9);
+    CHECK(e.op.id == 50 && e.op.type == CMD_ETALONNER && e.op.etat == OP_EN_COURS && c.fk.v[CTL_ZOOM] == 1);
+    CHECK(pl_image(p, &f, &cam, 40) == 0);
+    pl_free(p);
+
+    /* (b) proposer avec image gardee auto 1 / 5000 K : avant = image gardee, l'auto reste coupe */
+    cc_init(&c, &cam); c.fk.v[CTL_BB_AUTO] = 0; c.fk.v[CTL_KELVIN] = 3200;
+    p = nouveau();
+    rg_defauts(&r); r.image_gardee = 1; r.image = vals(1, 5000, 128, 3);
+    pl_reglages(p, &r, NULL);
+    pl_debut(p, &cam, 0);
+    pl_commande(p, &kp, &cam, 0);
+    CHECK(c.sets == 0);
+    f = petite(100);
+    CHECK(pl_image(p, &f, &cam, 10) == 1);
+    pl_etat(p, &e);
+    CHECK(e.op.id == 51 && e.op.etat == OP_EN_COURS && e.op.a_avant && memes(&e.op.avant, &r.image));
+    CHECK(c.fk.v[CTL_BB_AUTO] == 0);                        /* pas remis a 1 pendant la proposition */
+    pl_free(p);
+
+    /* videe par pl_fin et pl_debut */
+    cc_init(&c, &cam);
+    p = nouveau();
+    pl_debut(p, &cam, 0);
+    pl_commande(p, &k, &cam, 0);
+    pl_fin(p);
+    pl_debut(p, &cam, 0);
+    pl_image(p, &f, &cam, 10);
+    pl_etat(p, &e);
+    CHECK(e.op.type == CMD_AUCUNE);
+    pl_debut(p, &cam, 0);
+    pl_commande(p, &k, &cam, 0);
+    pl_debut(p, &cam, 0);
+    pl_image(p, &f, &cam, 10);
+    pl_etat(p, &e);
+    CHECK(e.op.type == CMD_AUCUNE);
+    pl_free(p);
+}
+
+/* Pendant un etalonnage, le masquage suit le zoom 1 de la camera ; ensuite, le zoom lu. */
+static int masquage_pendant_etalonnage(void)
+{
+    cc c; cam_ops cam; pipeline *p = nouveau(); reglages r; frame f;
+    defect d = { 1000, 600, 2 }, t[PX_MAX];
+    commande k = cmd(60, CMD_ETALONNER);
+    int ok = 1, n;
+    size_t pos_zoom, pos_un = (size_t)d.y * 1920 + d.x;
+    cc_init(&c, &cam); c.fk.v[CTL_ZOOM] = 11;
+    rg_defauts(&r); r.lissage = 0;
+    pl_reglages(p, &r, NULL);
+    pl_defauts(p, &d, 1);
+    flux_pret(p, &cam);
+    n = zoom_apply(&d, 1, zoom_scale(11), t);
+    ok = ok && n == 1;
+    pos_zoom = (size_t)t[0].y * 1920 + t[0].x;
+    pl_commande(p, &k, &cam, 0);
+    f = grande(120);
+    grand[pos_un] = 255; grand[pos_zoom] = 255;
+    pl_image(p, &f, &cam, 100);
+    ok = ok && grand[pos_un] == 120 && grand[pos_zoom] == 255;      /* zoom 1 en cours d'etalonnage */
+    f = grande(120);                                                /* mediane 120 : echec, zoom restaure */
+    grand[pos_un] = 255; grand[pos_zoom] = 255;
+    ok = ok && pl_image(p, &f, &cam, 1000) == 1 && c.fk.v[CTL_ZOOM] == 11;
+    f = grande(120);
+    grand[pos_un] = 255; grand[pos_zoom] = 255;
+    pl_image(p, &f, &cam, 1100);
+    ok = ok && grand[pos_zoom] == 120 && grand[pos_un] == 255;
+    pl_free(p);
+    return ok;
+}
+
+/* Pas de nouvel essai de lecture du zoom pendant un etalonnage (la camera est a zoom 1). */
+static int pas_de_lecture_du_zoom_pendant_etalonnage(void)
+{
+    cc c; cam_ops cam; pipeline *p = nouveau(); frame f = grande(100);
+    commande k = cmd(61, CMD_ETALONNER);
+    int ok = 1;
+    cc_init(&c, &cam); c.fk.fail_get = 1u << CTL_ZOOM;
+    pl_debut(p, &cam, 0);
+    pl_image(p, &f, &cam, 1);
+    pl_commande(p, &k, &cam, 2);
+    pl_image(p, &f, &cam, 3);
+    pl_image(p, &f, &cam, 4);
+    ok = ok && c.zoom_gets == 2 && !pl_zoom_lu(p);          /* un essai a la 1re image, un dans calib_begin */
+    pl_free(p);
+    return ok;
+}
+
+/* Image gardee modifiee pendant une proposition : appliquee a sa fin (annulation ou fin normale). */
+static int reglages_pendant_proposition(void)
+{
+    cc c; cam_ops cam; pipeline *p = nouveau(); reglages r; frame f = petite(100); etat e;
+    commande kp = cmd(70, CMD_PROPOSER), ka = cmd(71, CMD_ANNULER);
+    image_vals voulu = vals(0, 6000, 90, 4), v;
+    static simcam s;
+    cam_ops cams;
+    int ok = 1, nset;
+    uint64_t t;
+
+    cc_init(&c, &cam);
+    rg_defauts(&r);
+    flux_pret(p, &cam);
+    pl_commande(p, &kp, &cam, 5);
+    nset = c.fk.nset;
+    r.image_gardee = 1; r.image = voulu;
+    pl_reglages(p, &r, &cam);
+    ok = ok && c.fk.nset == nset;                            /* rien pendant la proposition */
+    pl_commande(p, &ka, &cam, 6);
+    ok = ok && c.fk.v[CTL_KELVIN] == 6000 && c.fk.v[CTL_BB_AUTO] == 0 && c.fk.v[CTL_LUMINOSITE] == 90;
+    pl_etat(p, &e);
+    ok = ok && e.op.etat == OP_ECHEC && memes(&e.camera, &voulu);
+    pl_free(p);
+
+    /* fin normale */
+    p = nouveau();
+    sim_init(&s, &cams, 5600, 100, 1);
+    pl_debut(p, &cams, 0);
+    rend_simcam(&s, 0, &f);
+    pl_image(p, &f, &cams, 0);
+    pl_commande(p, &kp, &cams, 0);
+    r.image = vals(0, 4000, 100, 2);
+    pl_reglages(p, &r, &cams);
+    t = jusqu_au_changement(p, &s, &cams, 0);
+    pl_etat(p, &e);
+    v = sim_vals(&s);
+    ok = ok && e.op.etat == OP_FINI && memes(&v, &r.image) && memes(&e.camera, &r.image);
+    (void)t;
+    pl_free(p);
+    return ok;
+}
+
+/* pl_fin pendant une operation : « Interrompu », sans toucher la camera. */
+static int fin_pendant_operation(void)
+{
+    cc c; cam_ops cam; pipeline *p = nouveau();
+    commande k = cmd(80, CMD_ETALONNER), k2 = cmd(81, CMD_PROPOSER);
+    etat e;
+    int ok = 1;
+    cc_init(&c, &cam);
+    flux_pret(p, &cam);
+    pl_commande(p, &k, &cam, 0);
+    c.gets = c.sets = 0;
+    pl_fin(p);
+    pl_etat(p, &e);
+    ok = ok && c.gets == 0 && c.sets == 0 && e.flux == 0 && e.op.id == 80 && e.op.etat == OP_ECHEC
+        && strcmp(e.op.message, "Interrompu") == 0;
+    flux_pret(p, &cam);
+    pl_commande(p, &k2, &cam, 0);
+    c.gets = c.sets = 0;
+    pl_fin(p);
+    pl_etat(p, &e);
+    ok = ok && c.gets == 0 && c.sets == 0 && e.op.id == 81 && e.op.etat == OP_ECHEC
+        && strcmp(e.op.message, "Interrompu") == 0;
+    pl_free(p);
+    return ok;
+}
+
 static void test_etat_flux_format(void)
 {
     cc c; cam_ops cam; pipeline *p = nouveau(); etat e;
@@ -704,6 +893,11 @@ int main(void)
     CHECK(commande_ignoree_pendant_etalonnage());
     CHECK(liberation_pendant_etalonnage());
     CHECK(debut_pendant_operation_donne_interrompu());
+    test_commande_avant_premiere_image();
+    CHECK(masquage_pendant_etalonnage());
+    CHECK(pas_de_lecture_du_zoom_pendant_etalonnage());
+    CHECK(reglages_pendant_proposition());
+    CHECK(fin_pendant_operation());
     test_etat_flux_format();
     FIN("test_pipeline");
 }

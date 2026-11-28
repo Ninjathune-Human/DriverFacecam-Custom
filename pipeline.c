@@ -33,6 +33,9 @@ struct pipeline {
     prop_op prop;
     int prop_actif;
     int avant_ok;               /* prop.avant a ete lu dans la camera */
+    int rg_apres_prop;          /* l'image gardee a change pendant la proposition : a appliquer a sa fin */
+    int attente;                /* commande recue avant la premiere image, executee juste apres */
+    commande cmd_attente;
     struct { long long id; cmd_type type; op_etat etat; char message[160]; int a_avant, a_prop, pixels; } op;
     image_vals op_avant, op_prop;
 
@@ -117,6 +120,8 @@ static void applique(pipeline *p, const cam_ops *cam, const image_vals *v)
     for (i = 0; i < NB_CTL_IMAGE; i++) need[i] = !p->connu[i] || *champ(&p->camera, i) != *champ(&voulu, i);
     /* le kelvin n'est accepte qu'auto coupe : si l'auto change vers 0, on le regle aussi */
     if (!voulu.auto_bb && need[0]) need[1] = 1;
+    /* auto 1 : le kelvin se regle auto en vigueur, alors l'auto est reaffirme en dernier */
+    if (voulu.auto_bb && need[1]) need[0] = 1;
     {
         static const int ordre_auto0[NB_CTL_IMAGE] = { 0, 1, 2, 3 };
         static const int ordre_auto1[NB_CTL_IMAGE] = { 1, 2, 3, 0 };
@@ -152,7 +157,10 @@ void pl_reglages(pipeline *p, const reglages *r, const cam_ops *cam)
     if (!p || !r) return;
     change = r->image_gardee && (!p->rg.image_gardee || memcmp(&p->rg.image, &r->image, sizeof r->image) != 0);
     p->rg = *r;
-    if (cam && p->flux && !p->premiere && change) applique(p, cam, &p->rg.image);
+    if (cam && p->flux && !p->premiere && change) {
+        if (p->prop_actif) p->rg_apres_prop = 1;        /* la proposition regle la camera : on attend sa fin */
+        else applique(p, cam, &p->rg.image);
+    }
 }
 
 void pl_defauts(pipeline *p, const defect *d, int n)
@@ -179,6 +187,8 @@ void pl_debut(pipeline *p, const cam_ops *cam, uint64_t now_ms)
     p->format[0] = 0;
     p->zoom_lu = 0;
     p->zoom_essais = 0;
+    p->attente = 0;
+    p->rg_apres_prop = 0;
     memset(p->connu, 0, sizeof p->connu);   /* la camera est relue a la premiere image */
 }
 
@@ -186,6 +196,8 @@ void pl_fin(pipeline *p)
 {
     if (!p) return;
     abandonne(p);
+    p->attente = 0;
+    p->rg_apres_prop = 0;
     p->flux = 0;
 }
 
@@ -200,7 +212,7 @@ static void debut_op(pipeline *p, const commande *c)
 }
 
 /* Termine la proposition : copie son resultat dans l'etat et met a jour les valeurs de camera. */
-static void fin_proposition(pipeline *p)
+static void fin_proposition(pipeline *p, const cam_ops *cam)
 {
     p->prop_actif = 0;
     p->op.etat = p->prop.etat;
@@ -211,9 +223,13 @@ static void fin_proposition(pipeline *p)
     p->op_prop = p->prop.proposition;
     if (p->prop.etat == OP_FINI) camera_connue(p, &p->prop.proposition);
     else if (p->avant_ok) camera_connue(p, &p->prop.avant);     /* remis par prop_frame */
+    if (p->rg_apres_prop) {
+        p->rg_apres_prop = 0;
+        if (p->rg.image_gardee) applique(p, cam, &p->rg.image);
+    }
 }
 
-void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t now_ms)
+static void execute(pipeline *p, const commande *c, const cam_ops *cam, uint64_t now_ms)
 {
     if (!p || !c) return;
     switch (c->type) {
@@ -222,9 +238,9 @@ void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t no
         debut_op(p, c);
         prop_begin(&p->prop, cam, now_ms);
         /* l'echec immediat (valeurs illisibles) laisse cur a zero : avant n'a pas ete lu */
-        p->avant_ok = !(p->prop.termine && p->prop.cur.kelvin == 0);
+        p->avant_ok = !p->prop.termine;      /* termine d'emblee : avant n'a pas pu etre lu */
         p->prop_actif = 1;
-        if (p->prop.termine) fin_proposition(p);
+        if (p->prop.termine) fin_proposition(p, cam);
         else {
             p->op.a_avant = p->avant_ok;
             p->op_avant = p->prop.avant;
@@ -251,6 +267,10 @@ void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t no
             texte(p->op.message, sizeof p->op.message, p->prop.message);
             p->op.a_avant = p->avant_ok;
             p->op_avant = p->prop.avant;
+            if (p->rg_apres_prop) {
+                p->rg_apres_prop = 0;
+                if (p->rg.image_gardee) applique(p, cam, &p->rg.image);
+            }
         } else if (!p->cal_actif && p->op.type == CMD_PROPOSER && p->op.etat == OP_FINI && p->op.a_avant) {
             image_vals avant = p->op_avant;
             prop_restore(&avant, cam);
@@ -265,6 +285,17 @@ void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t no
     default:
         break;
     }
+}
+
+void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t now_ms)
+{
+    if (!p || !c || !p->flux) return;
+    if (p->premiere) {              /* la camera n'a pas ete lue : on attend la premiere image */
+        p->cmd_attente = *c;
+        p->attente = 1;
+        return;
+    }
+    execute(p, c, cam, now_ms);
 }
 
 /* ---------- image ---------- */
@@ -282,7 +313,6 @@ static void essaie_zoom(pipeline *p, const cam_ops *cam)
     int v;
     p->zoom_essais++;
     if (cam && cam->get && cam->get(cam->ctx, CTL_ZOOM, &v) == 0) {
-        if (v != p->zoom) p->zl_ok = 0;
         p->zoom = v;
         p->zoom_lu = 1;
     }
@@ -301,8 +331,11 @@ static void premiere_image(pipeline *p, const cam_ops *cam)
 /* Liste des defauts au zoom en vigueur, recalculee seulement quand le zoom ou la liste change. */
 static void calcule_zoom(pipeline *p)
 {
-    if (p->zl_ok) return;
-    p->nzl = zoom_apply(p->defs, p->ndefs, zoom_scale(p->zoom), p->zl);
+    /* pendant un etalonnage la camera est a zoom 1 */
+    int z = p->cal_actif ? 1 : p->zoom;
+    if (p->zl_ok && p->zl_zoom == z) return;
+    p->nzl = zoom_apply(p->defs, p->ndefs, zoom_scale(z), p->zl);
+    p->zl_zoom = z;
     p->zl_ok = 1;
     p->nb_calculs++;
 }
@@ -332,8 +365,14 @@ int pl_image(pipeline *p, const frame *f, const cam_ops *cam, uint64_t now_ms)
     if (!p || !f) return 0;
     p->images++;
     nomme_format(p, f);
-    if (p->premiere) premiere_image(p, cam);
-    else if (!p->zoom_lu && p->zoom_essais < ESSAIS_ZOOM) essaie_zoom(p, cam);
+    if (p->premiere) {
+        premiere_image(p, cam);
+        if (p->attente) {           /* la commande recue avant la premiere image part maintenant */
+            p->attente = 0;
+            execute(p, &p->cmd_attente, cam, now_ms);
+            change = 1;
+        }
+    } else if (!p->zoom_lu && p->zoom_essais < ESSAIS_ZOOM && !p->cal_actif) essaie_zoom(p, cam);
 
     if (p->cal_actif) {
         op_etat e = calib_frame(&p->cal, f, now_ms, cam);
@@ -346,7 +385,7 @@ int pl_image(pipeline *p, const frame *f, const cam_ops *cam, uint64_t now_ms)
     dn_apply(p->dn, f, p->rg.lissage);
     if (p->prop_actif) {
         op_etat e = prop_frame(&p->prop, f, now_ms, cam);
-        if (e != OP_EN_COURS) { fin_proposition(p); change = 1; }
+        if (e != OP_EN_COURS) { fin_proposition(p, cam); change = 1; }
     }
     return change;
 }

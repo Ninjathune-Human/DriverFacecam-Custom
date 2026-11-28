@@ -11,6 +11,15 @@
 static const char *const NOMS_CMD[] = { NULL, "proposer", "annuler", "etalonner" };
 static const char *const NOMS_ETAT[] = { "en_cours", "fini", "echec" };
 
+/* Conversion bornee : NaN -> 0, hors limites -> extremes (jamais de comportement indefini). */
+static long long en_ll(double d)
+{
+    if (d != d) return 0;
+    if (d >= 9.2e18) return 9223372036854775807LL;
+    if (d <= -9.2e18) return -9223372036854775807LL - 1;
+    return (long long)d;
+}
+
 static cmd_type cmd_de_nom(const char *s)
 {
     int i;
@@ -37,7 +46,7 @@ int cmd_parse(const char *json, size_t len, commande *c)
         json_free(v);
         return -1;
     }
-    c->id = (long long)json_num(id, 0);
+    c->id = en_ll(json_num(id, 0));
     c->type = t;
     json_free(v);
     return 0;
@@ -108,6 +117,7 @@ char *etat_format(const etat *e)
 static int entier(const jval *o, const char *cle)
 {
     double d = json_num(json_get(o, cle), 0);
+    if (d != d) return 0;
     if (d > 2147483647.0) return 2147483647;
     if (d < -2147483648.0) return (int)-2147483647 - 1;
     return (int)d;
@@ -147,9 +157,9 @@ int etat_parse(const char *json, size_t len, etat *e)
     v = json_parse(json, len);
     if (!v) return -1;
     if (json_type(v) != J_OBJ) { json_free(v); return -1; }
-    e->maj = (long long)json_num(json_get(v, "maj"), 0);
+    e->maj = en_ll(json_num(json_get(v, "maj"), 0));
     e->flux = json_bool(json_get(v, "flux"), 0);
-    e->images = (long long)json_num(json_get(v, "images"), 0);
+    e->images = en_ll(json_num(json_get(v, "images"), 0));
     copie_texte(e->format, sizeof e->format, json_str(json_get(v, "format"), ""));
     e->ms_image = json_num(json_get(v, "ms_image"), 0);
     e->zoom = entier(v, "zoom");
@@ -160,7 +170,7 @@ int etat_parse(const char *json, size_t len, etat *e)
         const char *et = json_str(json_get(op, "etat"), "");
         int i;
         e->op.type = cmd_de_nom(json_str(json_get(op, "type"), NULL));
-        e->op.id = (long long)json_num(json_get(op, "id"), 0);
+        e->op.id = en_ll(json_num(json_get(op, "id"), 0));
         e->op.etat = OP_ECHEC;
         for (i = 0; i < 3; i++)
             if (strcmp(et, NOMS_ETAT[i]) == 0) e->op.etat = (op_etat)i;
