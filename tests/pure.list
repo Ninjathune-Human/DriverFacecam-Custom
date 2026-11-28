@@ -2,3 +2,4 @@ test_json json.c
 test_reglages reglages.c json.c
 test_mask mask.c
 test_zoom zoom.c
+test_denoise denoise.c denoise_sse2.c denoise_avx2.c
