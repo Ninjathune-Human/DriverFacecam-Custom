@@ -29,6 +29,7 @@ Le produit est une caméra virtuelle Windows, **« Facecam corrigée »**, que T
 **Non-objectifs (parties suivantes, déjà convenues avec l'utilisateur)**
 
 - Partie 2 : les autres réglages d'image standard (exposition, zoom, saturation, netteté…).
+  - À traiter en priorité dans la partie 2 (demande de l'utilisateur, 28/11 au soir) : **fluidité et piqué dans Teams**. Mesuré : 15 images/s seulement dans Teams en faible lumière (mode 30 i/s, pose allongée par l'exposition automatique), contre 58 i/s en mode 60 i/s. Pistes : réglage « Fluidité » qui garde 30 i/s (priorité d'exposition de la Facecam si elle l'accepte, sinon pose limitée à 1/30 s, compensée par la luminosité) ; zoom 100 % (cran 1) remis à chaque branchement, la Facecam repartant au cran 2.
 - Partie 3 : le canal HID propriétaire (enregistrement des réglages dans la caméra, voyant, réduction de bruit matérielle, mode de transfert USB). Le protocole n'est pas documenté ; USBPcap est déjà installé sur le PC pour l'observer.
 - Partie 4, optionnelle : plugin DriverSD-Neo pour piloter des préréglages depuis le Stream Deck.
 - Mise à jour du firmware de la Facecam : laissée à Elgato (risque de rendre la caméra inutilisable).
