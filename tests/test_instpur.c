@@ -162,6 +162,38 @@ static void fichiers_essai(void)
     CHECK(ip_deja_supprime(L"x.1-1.supprime") && !ip_deja_supprime(L"pixels.txt") && !ip_deja_supprime(NULL));
 }
 
+/* DLL chargee par Frame Server : decision d'arreter le service camera avant de la supprimer ou de la remplacer */
+static void dll_du_module(void)
+{
+    /* desinstallation : seule la DLL du module justifie l'arret du service quand elle est utilisee */
+    CHECK(ip_dll_module(L"FacecamVCam.dll"));
+    CHECK(ip_dll_module(L"facecamvcam.DLL"));
+    CHECK(!ip_dll_module(L"DriverFacecam.exe"));
+    CHECK(!ip_dll_module(L"FacecamVCam.dll.20100-2.supprime"));
+    CHECK(!ip_dll_module(L"FacecamVCam.dll.ancienne"));
+    CHECK(!ip_dll_module(L"FacecamVCam.dl"));
+    CHECK(!ip_dll_module(L"FacecamVCam.pdb"));
+    CHECK(!ip_dll_module(L""));
+    CHECK(!ip_dll_module(NULL));
+
+    /* installation : DLL mise de cote (« FacecamVCam.dll.*.supprime »), peut-etre encore chargee */
+    CHECK(ip_dll_mise_de_cote(L"FacecamVCam.dll.20100-2.supprime"));        /* nom ecrit par la desinstallation */
+    CHECK(ip_dll_mise_de_cote(L"facecamvcam.DLL.1234-1.SUPPRIME"));
+    CHECK(ip_dll_mise_de_cote(L"FacecamVCam.dll.x.supprime"));
+    CHECK(!ip_dll_mise_de_cote(L"FacecamVCam.dll"));
+    CHECK(!ip_dll_mise_de_cote(L"DriverFacecam.exe.20100-1.supprime"));     /* l'exe : pas d'arret */
+    CHECK(!ip_dll_mise_de_cote(L"FacecamVCamSetup.exe.1-1.supprime"));
+    CHECK(!ip_dll_mise_de_cote(L"FacecamVCam.dllx.1-1.supprime"));
+    CHECK(!ip_dll_mise_de_cote(L"FacecamVCam.dll.supprime"));               /* « .* » : un point de chaque cote */
+    CHECK(!ip_dll_mise_de_cote(L"FacecamVCam.dll.20100-2.supprime.txt"));
+    CHECK(!ip_dll_mise_de_cote(L"FacecamVCam.dll.ancienne"));
+    CHECK(!ip_dll_mise_de_cote(L"x\\FacecamVCam.dll.1-1.supprime"));
+    CHECK(!ip_dll_mise_de_cote(L""));
+    CHECK(!ip_dll_mise_de_cote(NULL));
+    /* une DLL mise de cote est laissee par vider_dossier (elle part au redemarrage) */
+    CHECK(ip_deja_supprime(L"FacecamVCam.dll.20100-2.supprime"));
+}
+
 static const wchar_t *XML_REACTIVATION =
     L"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n"
     L"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n"
@@ -331,6 +363,7 @@ int main(void)
     sid_et_chemins();
     identifiants();
     fichiers_essai();
+    dll_du_module();
     xml_des_taches();
     lignes_de_commande();
     securite();

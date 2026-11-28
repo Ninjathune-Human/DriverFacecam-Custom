@@ -5,6 +5,7 @@
 #include "instpur.h"
 
 #define BUILD_MIN 22621UL       /* Windows 11 2022 : API des cameras associees */
+#define NOM_DLL L"FacecamVCam.dll"
 
 static wchar_t minuscule(wchar_t c)
 {
@@ -138,6 +139,19 @@ int ip_id_camera(const wchar_t *id, int usb2)
 int ip_deja_supprime(const wchar_t *nom)
 {
     return nom && finit(nom, L".supprime");
+}
+
+int ip_dll_module(const wchar_t *nom)
+{
+    return ip_meme_chemin(nom, NOM_DLL);
+}
+
+int ip_dll_mise_de_cote(const wchar_t *nom)
+{
+    static const wchar_t debut[] = NOM_DLL L".", fin[] = L".supprime";
+    const size_t a = sizeof debut / sizeof debut[0] - 1, b = sizeof fin / sizeof fin[0] - 1;
+    if (!nom || wcslen(nom) < a + b) return 0;                 /* un point de chaque cote de « * » */
+    return commence(nom, debut) && finit(nom, fin);
 }
 
 int ip_fichier_produit(const wchar_t *nom)

@@ -459,19 +459,67 @@ static int supprimer_dossier_vide(const wchar_t *dossier)
     return rc;
 }
 
-/* Supprime les fichiers du dossier (sans ses sous-dossiers) que filtre accepte (NULL : tous), le dossier etant
-   garde pendant tout le travail, puis le dossier s'il est vide. report : Program Files seulement (fichiers utilises
-   supprimes au redemarrage, dossier aussi) ; ailleurs un fichier utilise est laisse. Les fichiers deja mis de cote
-   (« .supprime ») sont laisses : ils partent au redemarrage. Rend le nombre de fichiers traites, -1 si le dossier
-   est absent ou refuse. */
-static int vider_dossier(const wchar_t *dossier, int (*filtre)(const wchar_t *nom), int report)
+/* Ligne du journal d'un fichier traite par vider_dossier (r : code de supprimer_dans). */
+static void noter_suppression(const wchar_t *dossier, const wchar_t *nom, int r)
+{
+    char a[CHEMIN_MAX * 3], b[CHEMIN_MAX * 3];
+    jr_ecrire(ORIGINE, "  %s\\%s : %s", u8(dossier, a, sizeof a), u8(nom, b, sizeof b),
+              r == 0 ? "supprimé" : r == 1 ? "utilisé, supprimé au redémarrage"
+              : r == 2 ? "utilisé, laissé" : "refusé ou impossible à supprimer");
+}
+
+/* Un essai de supprimer_dans, le dossier garde le temps de cet essai seulement. */
+static int supprimer_seul(const wchar_t *dossier, const wchar_t *nom, int report)
 {
     wchar_t final[CHEMIN_MAX];
-    char a[CHEMIN_MAX * 3], b[CHEMIN_MAX * 3];
+    int r = -1;
+    HANDLE garde = garder_dossier(dossier, 0);
+    if (garde == INVALID_HANDLE_VALUE) return -1;
+    if (chemin_final(garde, final, CHEMIN_MAX) == 0) r = supprimer_dans(dossier, final, nom, report);
+    lacher_dossier(garde);
+    return r;
+}
+
+static void arreter_camera(void);
+
+/* Desinstallation, FacecamVCam.dll chargee par le service camera (garde du dossier lachee) : arret de
+   FrameServerMonitor puis FrameServer, comme a l'installation, puis suppression normale retentee 5 s au plus ;
+   la mise de cote jusqu'au redemarrage (report) reste le dernier recours. Rend le code de supprimer_dans. */
+static int supprimer_dll_chargee(const wchar_t *dossier, const wchar_t *nom, int report)
+{
+    int r = 2, i;
+    jr_ecrire(ORIGINE, "  FacecamVCam.dll utilisée : arrêt du service caméra");
+    arreter_camera();
+    for (i = 0; i < 20 && r == 2; i++) {
+        if (i > 0) Sleep(250);
+        r = supprimer_seul(dossier, nom, 0);
+    }
+    if (r == 2 && report) {
+        jr_ecrire(ORIGINE, "  FacecamVCam.dll toujours utilisée : mise de côté jusqu'au redémarrage");
+        r = supprimer_seul(dossier, nom, report);
+    }
+    return r;
+}
+
+/* Options de vider_dossier. */
+#define VD_REPORT 1     /* Program Files seulement : fichier utilise supprime au redemarrage, dossier aussi */
+#define VD_CAMERA 2     /* desinstallation : FacecamVCam.dll utilisee, arret du service camera avant tout report */
+
+/* Supprime les fichiers du dossier (sans ses sous-dossiers) que filtre accepte (NULL : tous), le dossier etant
+   garde pendant la liste et les suppressions, puis le dossier s'il est vide. Sans VD_REPORT un fichier utilise est
+   laisse. Avec VD_CAMERA, FacecamVCam.dll utilisee est reprise apres la garde (supprimer_dll_chargee). Les fichiers
+   deja mis de cote (« .supprime ») sont laisses : ils partent au redemarrage. Rend le nombre de fichiers traites,
+   -1 si le dossier est absent ou refuse. */
+static int vider_dossier(const wchar_t *dossier, int (*filtre)(const wchar_t *nom), int options)
+{
+    wchar_t final[CHEMIN_MAX], dll[32];
+    char a[CHEMIN_MAX * 3];
     wchar_t **noms;
     size_t n = 0, i;
+    const int report = options & VD_REPORT;
     int traites = 0, reportes = 0;
     HANDLE garde = garder_dossier(dossier, 0);
+    dll[0] = 0;
     if (garde == INVALID_HANDLE_VALUE) {
         if (GetLastError() == REFUS_DOSSIER)                   /* jonction : le lien est supprime, pas sa cible */
             jr_ecrire(ORIGINE, "  %s : jonction ou fichier, %s", u8(dossier, a, sizeof a),
@@ -490,15 +538,21 @@ static int vider_dossier(const wchar_t *dossier, int (*filtre)(const wchar_t *no
             continue;
         }
         if (filtre && !filtre(noms[i])) continue;
-        r = supprimer_dans(dossier, final, noms[i], report);
         traites++;
+        if ((options & VD_CAMERA) && ip_dll_module(noms[i])) {
+            r = supprimer_dans(dossier, final, noms[i], 0);
+            if (r == 2 && copie(dll, 32, noms[i]) == 0) continue;     /* utilisee : reprise apres la garde */
+        } else r = supprimer_dans(dossier, final, noms[i], report);
         if (r == 1) reportes++;
-        jr_ecrire(ORIGINE, "  %s\\%s : %s", u8(dossier, a, sizeof a), u8(noms[i], b, sizeof b),
-                  r == 0 ? "supprimé" : r == 1 ? "utilisé, supprimé au redémarrage"
-                  : r == 2 ? "utilisé, laissé" : "refusé ou impossible à supprimer");
+        noter_suppression(dossier, noms[i], r);
     }
     liberer_noms(noms, n);
     lacher_dossier(garde);
+    if (dll[0]) {
+        const int r = supprimer_dll_chargee(dossier, dll, report);
+        if (r == 1) reportes++;
+        noter_suppression(dossier, dll, r);
+    }
     if (supprimer_dossier_vide(dossier) != 0 && report && reportes > 0)
         MoveFileExW(dossier, NULL, MOVEFILE_DELAY_UNTIL_REBOOT);           /* Program Files : vide au redemarrage */
     return traites;
@@ -588,6 +642,14 @@ static void arreter_service(const wchar_t *nom)
     }
     CloseServiceHandle(s);
     CloseServiceHandle(scm);
+}
+
+/* Service camera : FrameServerMonitor puis FrameServer, pour que Frame Server lache FacecamVCam.dll ; il repart a
+   la demande de la prochaine application et charge alors la DLL en place. */
+static void arreter_camera(void)
+{
+    arreter_service(L"FrameServerMonitor");
+    arreter_service(L"FrameServer");
 }
 
 /* 1 si le proprietaire de l'objet de la poignee (ouverte avec READ_CONTROL) est Administrateurs ou SYSTEM. */
@@ -986,8 +1048,8 @@ static void retirer_essai(void)
     vc_retirer(VC_ESSAI_CLSID);
     supprimer_cle(ESSAI_CLE_CLSID);
     supprimer_cle(CLE_SOURCE_ESSAI);
-    vider_dossier(L"C:\\Program Files\\FacecamVCam", ip_fichier_essai, 1);
-    vider_dossier(L"C:\\Program Files\\FacecamVCam-essai-v2", ip_fichier_essai, 1);
+    vider_dossier(L"C:\\Program Files\\FacecamVCam", ip_fichier_essai, VD_REPORT);
+    vider_dossier(L"C:\\Program Files\\FacecamVCam-essai-v2", ip_fichier_essai, VD_REPORT);
     vider_dossier(L"C:\\ProgramData\\FacecamVCam", ip_fichier_essai, 0);   /* modifiable par les utilisateurs */
 }
 
@@ -1074,19 +1136,48 @@ static DWORD copier_exe(const wchar_t *source)
     return e;
 }
 
-/* Etape 3, la DLL : extraite de la ressource 102. Si elle est chargee par le service camera, arret de
-   FrameServerMonitor puis FrameServer et nouvel essai ; en dernier recours l'ancienne est mise de cote. */
+/* 1 si le dossier d'installation contient une DLL mise de cote (« FacecamVCam.dll.*.supprime »), dont le nom est
+   copie dans nom : reste d'une desinstallation ou d'une mise a jour sans redemarrage, que Frame Server peut encore
+   executer (il retrouve le module deja charge par son chemin d'origine). Liste lue par la garde du dossier. */
+static int dll_mise_de_cote(wchar_t *nom, size_t cap)
+{
+    wchar_t **noms;
+    size_t n = 0, i;
+    int trouve = 0;
+    HANDLE garde = garder_dossier(INST_DIR, 0);
+    if (garde == INVALID_HANDLE_VALUE) return 0;
+    noms = lister(garde, &n);
+    lacher_dossier(garde);
+    for (i = 0; i < n && !trouve; i++) {
+        if (ip_dll_mise_de_cote(noms[i])) {
+            trouve = 1;
+            copie(nom, cap, noms[i]);
+        }
+    }
+    liberer_noms(noms, n);
+    return trouve;
+}
+
+/* Etape 3, la DLL : extraite de la ressource 102. Une ancienne DLL mise de cote dans le dossier : arret de
+   FrameServerMonitor puis FrameServer avant d'ecrire, pour que Frame Server charge la nouvelle. Si elle est
+   chargee par le service camera, arret et nouvel essai ; en dernier recours l'ancienne est mise de cote. */
 static DWORD extraire_dll(void)
 {
+    wchar_t ancienne[CHEMIN_MAX];
+    char a[CHEMIN_MAX * 3];
     const void *data;
     DWORD n, e;
     int i;
     if (ressource(RES_DLL, &data, &n) != 0) return ERROR_RESOURCE_DATA_NOT_FOUND;
+    if (dll_mise_de_cote(ancienne, CHEMIN_MAX)) {
+        jr_ecrire(ORIGINE, "  %s présente (ancienne DLL peut-être encore chargée par Frame Server) : arrêt du service "
+                           "caméra avant d'écrire la nouvelle", u8(ancienne, a, sizeof a));
+        arreter_camera();
+    }
     e = ecrire_fichier(INST_DLL, data, n, CREATE_ALWAYS);
     if (!en_usage(e)) return e;
     jr_ecrire(ORIGINE, "  FacecamVCam.dll utilisée (erreur %lu) : arrêt du service caméra", (unsigned long)e);
-    arreter_service(L"FrameServerMonitor");
-    arreter_service(L"FrameServer");
+    arreter_camera();
     for (i = 0; i < 20; i++) {
         e = ecrire_fichier(INST_DLL, data, n, CREATE_ALWAYS);
         if (!en_usage(e)) return e;
@@ -1275,7 +1366,7 @@ int inst_desinstaller(void)
     if (FAILED(hr)) supprimer_cle(CLE_CLSID);          /* DLL absente ou illisible : la cle est retiree ici */
     supprimer_raccourci();
     supprimer_cle(CLE_DESINSTALLATION);
-    vider_dossier(INST_DIR, ip_fichier_produit, 1);
+    vider_dossier(INST_DIR, ip_fichier_produit, VD_REPORT | VD_CAMERA);     /* DLL chargee : service camera arrete */
     oui = MessageBoxW(NULL, L"Supprimer aussi les r\u00e9glages et l'\u00e9talonnage ?", L"DriverFacecam",
                       MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2 | MB_SETFOREGROUND) == IDYES;
     if (oui) jr_ecrire(ORIGINE, "désinstallation terminée, suppression des réglages et de l'étalonnage");

@@ -60,6 +60,13 @@ int ip_fichier_essai(const wchar_t *nom);
 int ip_fichier_produit(const wchar_t *nom);
 /* 1 si nom finit par « .supprime » : fichier utilise, renomme puis supprime au prochain redemarrage. */
 int ip_deja_supprime(const wchar_t *nom);
+/* DLL du module chargee par le service camera Frame Server : on arrete FrameServerMonitor puis FrameServer avant
+   de la supprimer ou de la remplacer, pour que Frame Server lache l'ancien code.
+   ip_dll_module : 1 si nom (sans dossier) est FacecamVCam.dll ; a la desinstallation, si elle est utilisee.
+   ip_dll_mise_de_cote : 1 si nom est une DLL mise de cote pour le redemarrage, « FacecamVCam.dll.*.supprime »
+   (desinstallation ou mise a jour precedente sans redemarrage), peut-etre encore chargee ; a l'installation. */
+int ip_dll_module(const wchar_t *nom);
+int ip_dll_mise_de_cote(const wchar_t *nom);
 
 /* Relance (tache SYSTEM) : au plus un redemarrage de la Facecam par IP_RELANCE_INTERVALLE_MS. 1 si un
    redemarrage est permis a maintenant_ms, le dernier datant de derniere_ms (0 : jamais ; une date dans le futur,
