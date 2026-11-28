@@ -4,12 +4,17 @@
 //   FacecamVCamSetup install | remove
 //   FacecamVCamSetup snap2                     2 images (avec / sans masquage) en une seule session
 //   FacecamVCamSetup cycles <facecam|virtuelle> <n>   n demarrages/arrets pour detecter les gels
-// Si plus aucune image n'arrive pendant 6 s, l'outil s'arrete avec le code 3 (camera gelee).
+//   FacecamVCamSetup verif                     verifications guidees (journal verif.log)
+//   FacecamVCamSetup relance                   gel provoque puis redemarrage logiciel (administrateur)
+// Si plus aucune image n'arrive pendant 6 s, l'outil s'arrete avec le code 3 (camera gelee),
+// sauf en mode relance ou le gel est attendu : il est note et le test continue.
 #include <initguid.h>
 #include <windows.h>
 #include <shellapi.h>
 #include <aclapi.h>
 #include <sddl.h>
+#include <winevt.h>
+#include <cfgmgr32.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -18,16 +23,20 @@
 #include <vector>
 #include <cwctype>
 #include <cstdint>
+#include <cstdio>
 #include <algorithm>
 #include <cmath>
 #include "vcam_decls.h"
+#include <ksmedia.h>
 #include "log.h"
+
+static const wchar_t* g_logName = L"setup";     // « verif » pour les modes verif et relance
 
 static void Out(const wchar_t* fmt, ...) {
     va_list ap; va_start(ap, fmt);
     wchar_t buf[1024]; _vsnwprintf(buf, 1023, fmt, ap); buf[1023] = 0;
     va_end(ap);
-    va_start(ap, fmt); LogTo(L"setup", fmt, ap); va_end(ap);
+    va_start(ap, fmt); LogTo(g_logName, fmt, ap); va_end(ap);
     DWORD w; HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
     std::wstring s = std::wstring(buf) + L"\r\n";
     if (!WriteConsoleW(h, s.c_str(), (DWORD)s.size(), &w, nullptr)) {
@@ -36,14 +45,29 @@ static void Out(const wchar_t* fmt, ...) {
     }
 }
 
+// Journal seul, sans la console (details trop longs pour l'utilisateur).
+static void LogOnly(const wchar_t* fmt, ...) {
+    va_list ap; va_start(ap, fmt); LogTo(g_logName, fmt, ap); va_end(ap);
+}
+
 static const wchar_t* kName = L"Facecam corrig\u00e9e";
 
 // --- Garde : arrete le programme si la camera ne livre plus d'images -------------
 static volatile ULONGLONG g_tick = 0;
 static volatile LONG g_watch = 0;
 static std::wstring g_phase;
-static void Alive() { g_tick = GetTickCount64(); }
-static void Watch(bool on, const std::wstring& phase = L"") { g_phase = phase; Alive(); g_watch = on ? 1 : 0; }
+// Fil qui pilote la garde (0 : tous). Un fil abandonne apres un gel n'y touche plus.
+static volatile DWORD g_owner = 0;
+static bool Mine() { return g_owner == 0 || g_owner == GetCurrentThreadId(); }
+static void Alive() { if (Mine()) g_tick = GetTickCount64(); }
+static void Watch(bool on, const std::wstring& phase = L"") {
+    if (!Mine()) return;
+    g_phase = phase; Alive(); g_watch = on ? 1 : 0;
+}
+// Mode relance : le gel est attendu ; la garde le signale par g_freezeEvt au lieu d'arreter le programme.
+static bool g_continueOnFreeze = false;
+static HANDLE g_freezeEvt = nullptr;
+static bool g_abandoned = false;                 // un fil reste bloque sur la camera gelee
 static bool g_interactive = false;
 static void WaitEnter(const wchar_t* msg) {
     if (!g_interactive) return;
@@ -56,6 +80,13 @@ static DWORD WINAPI Watchdog(LPVOID) {
     for (;;) {
         Sleep(250);
         if (g_watch && GetTickCount64() - g_tick > 6000) {
+            if (g_continueOnFreeze) {
+                g_owner = MAXDWORD;                     // le fil gele est abandonne des maintenant
+                g_watch = 0;
+                Out(L"GEL : aucune image depuis 6 s (%ls). Gel atteint : le test continue.", g_phase.c_str());
+                SetEvent(g_freezeEvt);
+                continue;
+            }
             Out(L"GEL : aucune image depuis 6 s (%ls). La Facecam ne repond plus.", g_phase.c_str());
             Out(L"Debranche la Facecam, attends 5 secondes et rebranche-la.");
             WaitEnter(L"Appuie sur Entree pour fermer.");
@@ -409,6 +440,7 @@ static int Cycles(const std::wstring& kind, int n) {
     if (link.empty()) { Out(L"ECHEC : camera \"%ls\" introuvable.", kind.c_str()); return 1; }
     Out(L"Test de %d demarrages sur %ls", n, kind == L"virtuelle" ? kName : L"la vraie Facecam");
     for (int i = 1; i <= n; ++i) {
+        if (!Mine()) return 3;                          // fil abandonne apres un gel : il s'arrete
         wchar_t ph[64]; _snwprintf(ph, 63, L"%ls, demarrage %d/%d", kind.c_str(), i, n); ph[63] = 0;
         Watch(true, ph);
         ULONGLONG t0 = GetTickCount64();
@@ -430,7 +462,7 @@ static const wchar_t* kDestDir = L"C:\\Program Files\\FacecamVCam";
 
 // Installation complete, sans script : copie, enregistrement, declaration de la camera.
 static int FullInstall() {
-    Out(L"Installation de Facecam corrig\u00e9e (essai v4 : masquage + lissage)");
+    Out(L"Installation de Facecam corrig\u00e9e (essai v5 : masquage + lissage + verifications)");
     std::wstring src = SelfDir();
     Out(L"  dossier source : %ls", src.c_str());
     LogCmdAutoRun();
@@ -498,19 +530,565 @@ static int Diagnostic() {
     return rc;
 }
 
+// ===================================================================================
+// Verifications sur le PC (FacecamVCam-Verif, FacecamVCam-Relance), journal verif.log
+// ===================================================================================
+
+// Question oui / non : rend la premiere lettre tapee, en minuscule.
+static wchar_t Ask(const wchar_t* msg) {
+    Out(L"%ls", msg);
+    HANDLE in = GetStdHandle(STD_INPUT_HANDLE);
+    FlushConsoleInputBuffer(in);
+    wchar_t b[16] = {}; DWORD n = 0;
+    ReadConsoleW(in, b, 15, &n, nullptr);
+    return n ? (wchar_t)towlower(b[0]) : 0;
+}
+
+// --- Commandes de la camera (IKsControl) ---------------------------------------------
+static const GUID kProcAmp = {0xC6E13360, 0x30AC, 0x11D0, {0xA1, 0x8C, 0x00, 0xA0, 0xC9, 0x11, 0x89, 0x56}};
+static const GUID kCamCtrl = {0xC6E13370, 0x30AC, 0x11D0, {0xA1, 0x8C, 0x00, 0xA0, 0xC9, 0x11, 0x89, 0x56}};
+// Les deux jeux de proprietes ont la meme disposition (KSPROPERTY, valeur, drapeaux, capacites).
+typedef KSPROPERTY_VIDEOPROCAMP_S CtlProp;
+static_assert(sizeof(KSPROPERTY_VIDEOPROCAMP_S) == sizeof(KSPROPERTY_CAMERACONTROL_S), "dispositions differentes");
+
+struct Ctl { const wchar_t* name; const GUID* set; ULONG id; };
+static const Ctl kCtls[] = {
+    {L"Luminosite", &kProcAmp, KSPROPERTY_VIDEOPROCAMP_BRIGHTNESS},
+    {L"Contraste", &kProcAmp, KSPROPERTY_VIDEOPROCAMP_CONTRAST},
+    {L"Balance des blancs", &kProcAmp, KSPROPERTY_VIDEOPROCAMP_WHITEBALANCE},
+    {L"Zoom", &kCamCtrl, KSPROPERTY_CAMERACONTROL_ZOOM},
+    {L"Exposition", &kCamCtrl, KSPROPERTY_CAMERACONTROL_EXPOSURE},
+};
+enum { kBright = 0, kZoom = 3, kNumCtls = 5 };
+
+struct CtlInfo {
+    bool rangeOk = false, defOk = false, curOk = false;
+    LONG mn = 0, mx = 0, step = 0, def = 0, cur = 0;
+    ULONG flags = 0;
+    int reads = 0;
+};
+
+static const wchar_t* Mode(ULONG flags) { return (flags & KSPROPERTY_CAMERACONTROL_FLAGS_AUTO) ? L"auto" : L"manuel"; }
+
+static HRESULT GetCtl(IKsControl* ks, const Ctl& c, CtlProp& p, ULONG& ret) {
+    p = CtlProp{};
+    p.Property.Set = *c.set; p.Property.Id = c.id; p.Property.Flags = KSPROPERTY_TYPE_GET;
+    ret = 0;
+    return ks->KsProperty(&p.Property, sizeof p, &p, sizeof p, &ret);
+}
+
+static HRESULT SetCtl(IKsControl* ks, const Ctl& c, LONG v, ULONG& ret) {
+    CtlProp p{};
+    p.Property.Set = *c.set; p.Property.Id = c.id; p.Property.Flags = KSPROPERTY_TYPE_SET;
+    p.Value = v; p.Flags = KSPROPERTY_CAMERACONTROL_FLAGS_MANUAL;
+    ret = 0;
+    return ks->KsProperty(&p.Property, sizeof p, &p, sizeof p, &ret);
+}
+
+static void LogHex(const BYTE* b, ULONG n) {
+    for (ULONG a = 0; a < n && a < 256; a += 32) {
+        wchar_t line[128] = {}; int k = 0;
+        for (ULONG i = a; i < n && i < a + 32; ++i) k += _snwprintf(line + k, 127 - k, L"%02x ", b[i]);
+        LogOnly(L"      octets %3lu : %ls", (unsigned long)a, line);
+    }
+}
+
+// Membres d'une reponse BASICSUPPORT ou DEFAULTVALUES : plages, pas, valeur par defaut.
+static void ParseMembers(const BYTE* b, ULONG len, bool defaults, CtlInfo& o) {
+    if (len < sizeof(KSPROPERTY_DESCRIPTION)) return;
+    const KSPROPERTY_DESCRIPTION* d = (const KSPROPERTY_DESCRIPTION*)b;
+    LogOnly(L"      acces 0x%lx, description %lu o, %lu liste(s) de membres", (unsigned long)d->AccessFlags,
+            (unsigned long)d->DescriptionSize, (unsigned long)d->MembersListCount);
+    ULONG off = sizeof *d;
+    for (ULONG i = 0; i < d->MembersListCount && off + sizeof(KSPROPERTY_MEMBERSHEADER) <= len; ++i) {
+        const KSPROPERTY_MEMBERSHEADER* h = (const KSPROPERTY_MEMBERSHEADER*)(b + off);
+        off += sizeof *h;
+        LogOnly(L"      membres : type %lu, taille %lu, nombre %lu, drapeaux 0x%lx", (unsigned long)h->MembersFlags,
+                (unsigned long)h->MembersSize, (unsigned long)h->MembersCount, (unsigned long)h->Flags);
+        if (!h->MembersSize) continue;
+        for (ULONG k = 0; k < h->MembersCount && off + h->MembersSize <= len; ++k, off += h->MembersSize) {
+            const BYTE* m = b + off;
+            if (h->MembersFlags == KSPROPERTY_MEMBER_STEPPEDRANGES && h->MembersSize >= sizeof(KSPROPERTY_STEPPING_LONG)) {
+                const KSPROPERTY_STEPPING_LONG* s = (const KSPROPERTY_STEPPING_LONG*)m;
+                o.rangeOk = true; o.mn = s->Bounds.SignedMinimum; o.mx = s->Bounds.SignedMaximum; o.step = (LONG)s->SteppingDelta;
+                LogOnly(L"        plage %ld a %ld, pas %lu", (long)o.mn, (long)o.mx, (unsigned long)s->SteppingDelta);
+            } else if (h->MembersFlags == KSPROPERTY_MEMBER_RANGES && h->MembersSize >= sizeof(KSPROPERTY_BOUNDS_LONG)) {
+                const KSPROPERTY_BOUNDS_LONG* r = (const KSPROPERTY_BOUNDS_LONG*)m;
+                o.rangeOk = true; o.mn = r->SignedMinimum; o.mx = r->SignedMaximum; o.step = 0;
+                LogOnly(L"        plage %ld a %ld (pas non precise)", (long)o.mn, (long)o.mx);
+            } else if (h->MembersFlags == KSPROPERTY_MEMBER_VALUES && h->MembersSize >= sizeof(LONG)) {
+                LONG v = *(const LONG*)m;
+                bool isDef = defaults || (h->Flags & KSPROPERTY_MEMBER_FLAG_DEFAULT);
+                LogOnly(L"        valeur %ld%ls", (long)v, isDef ? L" (defaut)" : L"");
+                if (isDef) { o.defOk = true; o.def = v; }
+            }
+        }
+    }
+}
+
+// BASICSUPPORT (plage, pas) ou DEFAULTVALUES (defaut) : tampon de la taille habituelle
+// (description + en-tete + membre), agrandi si le pilote annonce une description plus longue.
+static HRESULT Support(IKsControl* ks, const Ctl& c, ULONG type, CtlInfo& o) {
+    const bool defaults = type == KSPROPERTY_TYPE_DEFAULTVALUES;
+    const wchar_t* what = defaults ? L"DEFAULTVALUES" : L"BASICSUPPORT";
+    ULONG size = (ULONG)(sizeof(KSPROPERTY_DESCRIPTION) + sizeof(KSPROPERTY_MEMBERSHEADER) +
+                         (defaults ? sizeof(LONG) : sizeof(KSPROPERTY_STEPPING_LONG)));
+    HRESULT hr = E_FAIL;
+    for (int pass = 0; pass < 2; ++pass) {
+        CtlProp p{};
+        p.Property.Set = *c.set; p.Property.Id = c.id; p.Property.Flags = type;
+        std::vector<BYTE> buf(size, 0);
+        ULONG ret = 0;
+        hr = ks->KsProperty(&p.Property, sizeof p, buf.data(), size, &ret);
+        LogOnly(L"    %ls : hr=0x%08lx, propriete %u o, tampon %lu o, rendus %lu o", what, (unsigned long)hr,
+                (unsigned)sizeof p, (unsigned long)size, (unsigned long)ret);
+        if (FAILED(hr)) return hr;
+        if (ret > size) ret = size;
+        LogHex(buf.data(), ret);
+        const KSPROPERTY_DESCRIPTION* d = ret >= sizeof(KSPROPERTY_DESCRIPTION) ? (const KSPROPERTY_DESCRIPTION*)buf.data() : nullptr;
+        if (pass == 0 && d && d->DescriptionSize > size && d->DescriptionSize <= 4096) { size = d->DescriptionSize; continue; }
+        ParseMembers(buf.data(), ret, defaults, o);
+        break;
+    }
+    return hr;
+}
+
+// Plage, pas, defaut, puis 10 lectures GET (HRESULT et tailles au journal).
+static void ProbeCtl(IKsControl* ks, const Ctl& c, CtlInfo& o) {
+    LogOnly(L"  --- %ls ---", c.name);
+    HRESULT hb = Support(ks, c, KSPROPERTY_TYPE_BASICSUPPORT, o);
+    HRESULT hd = Support(ks, c, KSPROPERTY_TYPE_DEFAULTVALUES, o);
+    HRESULT last = S_OK;
+    for (int i = 1; i <= 10; ++i) {
+        CtlProp p; ULONG ret = 0;
+        HRESULT hr = GetCtl(ks, c, p, ret);
+        LogOnly(L"    GET %d/10 : hr=0x%08lx, propriete %u o, tampon %u o, rendus %lu o, valeur %ld, drapeaux 0x%lx (%ls), capacites 0x%lx",
+                i, (unsigned long)hr, (unsigned)sizeof p, (unsigned)sizeof p, (unsigned long)ret, (long)p.Value,
+                (unsigned long)p.Flags, Mode(p.Flags), (unsigned long)p.Capabilities);
+        if (SUCCEEDED(hr)) {
+            ++o.reads;
+            if (!o.curOk) { o.curOk = true; o.cur = p.Value; o.flags = p.Flags; }
+        } else last = hr;
+        Sleep(100);
+    }
+    wchar_t rng[96], def[64], cur[96];
+    if (o.rangeOk) _snwprintf(rng, 95, L"plage %ld a %ld, pas %ld", (long)o.mn, (long)o.mx, (long)o.step);
+    else if (FAILED(hb)) _snwprintf(rng, 95, L"plage illisible (0x%08lx)", (unsigned long)hb);
+    else _snwprintf(rng, 95, L"plage non fournie");
+    if (o.defOk) _snwprintf(def, 63, L"defaut %ld", (long)o.def);
+    else if (FAILED(hd)) _snwprintf(def, 63, L"defaut illisible (0x%08lx)", (unsigned long)hd);
+    else _snwprintf(def, 63, L"defaut non fourni");
+    if (o.curOk) _snwprintf(cur, 95, L"valeur %ld (%ls)", (long)o.cur, Mode(o.flags));
+    else _snwprintf(cur, 95, L"lecture impossible (0x%08lx)", (unsigned long)last);
+    rng[95] = 0; def[63] = 0; cur[95] = 0;
+    Out(L"  %ls : %ls, %ls ; lectures %d/10 OK, %ls", c.name, rng, def, o.reads, cur);
+}
+
+// Lit des images pendant ms millisecondes ; garde la derniere.
+static HRESULT ReadFor(Reader& r, DWORD ms, IMFSample** last) {
+    ULONGLONG t0 = GetTickCount64();
+    HRESULT hr = S_OK; IMFSample* keep = nullptr;
+    while (SUCCEEDED(hr) && (GetTickCount64() - t0 < ms || !keep)) {
+        IMFSample* s = nullptr;
+        hr = r.Read(1, &s);
+        if (SUCCEEDED(hr)) { if (keep) keep->Release(); keep = s; }
+    }
+    if (SUCCEEDED(hr)) *last = keep; else if (keep) keep->Release();
+    return hr;
+}
+
+// Carte du zoom : une image par zoom brut, objectif couvert, pour recaler les pixels chauds.
+static void ZoomMap(Reader& r, IKsControl* ks, const CtlInfo& z) {
+    const Ctl& c = kCtls[kZoom];
+    Out(L"  images %ux%u%ls", r.w, r.h, (r.w == 1920 && r.h == 1080) ? L"" : L" (1920x1080 attendu)");
+    std::vector<LONG> zs = {1, 2, 3, 4, 6, 8, 12, 16, 24};
+    if (z.rangeOk && std::find(zs.begin(), zs.end(), z.mx) == zs.end()) zs.push_back(z.mx);
+    std::sort(zs.begin(), zs.end());
+    if (!z.rangeOk) Out(L"  plage du zoom inconnue : toutes les valeurs sont essayees");
+    Watch(true, L"demarrage du flux (carte du zoom)");
+    HRESULT hr = r.Read(30, nullptr);
+    for (LONG v : zs) {
+        if (FAILED(hr)) break;
+        if (z.rangeOk && (v < z.mn || v > z.mx)) {
+            Out(L"  zoom %ld : hors plage (%ld a %ld), ignore", (long)v, (long)z.mn, (long)z.mx);
+            continue;
+        }
+        ULONG ret = 0;
+        HRESULT hs = SetCtl(ks, c, v, ret);
+        LogOnly(L"    zoom %ld : SET hr=0x%08lx, propriete et tampon %u o, rendus %lu o", (long)v, (unsigned long)hs,
+                (unsigned)sizeof(CtlProp), (unsigned long)ret);
+        wchar_t ph[64]; _snwprintf(ph, 63, L"carte du zoom, zoom %ld", (long)v); ph[63] = 0;
+        Watch(true, ph);
+        IMFSample* s = nullptr;
+        hr = ReadFor(r, 1500, &s);                          // attente de 1,5 s en lisant le flux
+        if (FAILED(hr)) break;
+        CtlProp p; HRESULT hg = GetCtl(ks, c, p, ret);
+        LogOnly(L"    zoom %ld : GET hr=0x%08lx, propriete et tampon %u o, rendus %lu o, valeur %ld", (long)v, (unsigned long)hg,
+                (unsigned)sizeof p, (unsigned long)ret, (long)p.Value);
+        wchar_t back[48];
+        if (SUCCEEDED(hg)) _snwprintf(back, 47, L"relu %ld", (long)p.Value);
+        else _snwprintf(back, 47, L"relecture 0x%08lx", (unsigned long)hg);
+        back[47] = 0;
+        Out(L"  zoom %ld : reglage 0x%08lx, %ls", (long)v, (unsigned long)hs, back);
+        wchar_t name[32]; _snwprintf(name, 31, L"zoom-%ld.bmp", (long)v); name[31] = 0;
+        SaveBmp(s, r.w, r.h, name);
+        s->Release();
+    }
+    Watch(false);
+    if (FAILED(hr)) Out(L"  ECHEC lecture d'images : 0x%08lx", (unsigned long)hr);
+    ULONG ret = 0;
+    HRESULT h1 = SetCtl(ks, c, 1, ret);
+    Out(L"  retour au zoom 1 : 0x%08lx", (unsigned long)h1);
+}
+
+// --- Journal d'evenements Windows -------------------------------------------------------
+static const wchar_t* kPnpChannel = L"Microsoft-Windows-Kernel-PnP/Configuration";
+
+// Contenu de l'element <tag ...>...</tag> d'un XML d'evenement (vide si absent).
+static std::wstring XmlText(const std::wstring& x, const std::wstring& tag) {
+    size_t a = x.find(L"<" + tag);
+    if (a == std::wstring::npos || (a = x.find(L'>', a)) == std::wstring::npos) return L"";
+    size_t b = x.find(L"</" + tag + L">", a);
+    return b == std::wstring::npos ? L"" : x.substr(a + 1, b - a - 1);
+}
+// Valeur de l'attribut name='...' (vide si absent).
+static std::wstring XmlAttr(const std::wstring& x, const std::wstring& name) {
+    size_t a = x.find(name + L"=");
+    if (a == std::wstring::npos || a + name.size() + 1 >= x.size()) return L"";
+    a += name.size() + 1;
+    size_t b = x.find(x[a], a + 1);
+    return b == std::wstring::npos ? L"" : x.substr(a + 1, b - a - 1);
+}
+// Champ <Data Name='name'>...</Data> (vide si absent).
+static std::wstring XmlData(const std::wstring& x, const wchar_t* name) {
+    std::wstring k = std::wstring(L"Name='") + name + L"'>";
+    size_t a = x.find(k);
+    if (a == std::wstring::npos) return L"";
+    a += k.size();
+    size_t b = x.find(L"</Data>", a);
+    return b == std::wstring::npos ? L"" : x.substr(a, b - a);
+}
+
+// XML au journal, un element par ligne.
+static void LogXml(const std::wstring& x) {
+    size_t a = 0;
+    while (a < x.size()) {
+        size_t b = x.find(L"><", a);
+        size_t e = b == std::wstring::npos ? x.size() : b + 1;
+        if (e - a > 900) e = a + 900;
+        LogOnly(L"      %ls", x.substr(a, e - a).c_str());
+        a = e;
+    }
+}
+
+// Copie au journal les evenements Kernel-PnP des 3 dernieres minutes qui citent VID_0FD9.
+static void CopyPnpEvents() {
+    const wchar_t* xpath = L"*[System[TimeCreated[timediff(@SystemTime) <= 180000]]]";
+    LogOnly(L"  journal %ls, requete %ls", kPnpChannel, xpath);
+    EVT_HANDLE q = EvtQuery(nullptr, kPnpChannel, xpath, EvtQueryChannelPath | EvtQueryForwardDirection);
+    if (!q) { Out(L"  ECHEC lecture du journal %ls : %ls", kPnpChannel, ErrText(GetLastError()).c_str()); return; }
+    int total = 0, kept = 0;
+    EVT_HANDLE ev[16]; DWORD got = 0;
+    while (EvtNext(q, 16, ev, 2000, 0, &got)) {
+        for (DWORD i = 0; i < got; ++i) {
+            ++total;
+            DWORD used = 0, props = 0, err = 0;
+            std::vector<wchar_t> buf;
+            if (!EvtRender(nullptr, ev[i], EvtRenderEventXml, 0, nullptr, &used, &props) &&
+                (err = GetLastError()) == ERROR_INSUFFICIENT_BUFFER) {
+                buf.assign(used / sizeof(wchar_t) + 1, 0);
+                err = EvtRender(nullptr, ev[i], EvtRenderEventXml, (DWORD)(buf.size() * sizeof(wchar_t)), buf.data(), &used, &props)
+                          ? 0 : GetLastError();
+            }
+            EvtClose(ev[i]);
+            if (err) { Out(L"  evenement illisible : %ls", ErrText(err).c_str()); continue; }
+            std::wstring xml(buf.data());
+            if (Lower(xml).find(L"vid_0fd9") == std::wstring::npos) continue;
+            ++kept;
+            Out(L"  evenement %ls, %ls (UTC), %ls", XmlText(xml, L"EventID").c_str(), XmlAttr(xml, L"SystemTime").c_str(),
+                XmlData(xml, L"DeviceInstanceId").c_str());
+            LogXml(xml);
+        }
+    }
+    DWORD e = GetLastError();
+    if (e != ERROR_NO_MORE_ITEMS) Out(L"  lecture du journal interrompue : %ls", ErrText(e).c_str());
+    EvtClose(q);
+    Out(L"  %d evenement(s) en 3 min dans le journal Kernel-PnP, dont %d citant VID_0FD9", total, kept);
+}
+
+// --- Reglage pendant un flux --------------------------------------------------------------
+static const wchar_t* kCmdFile = L"C:\\ProgramData\\FacecamVCam\\commande.txt";
+
+static bool WriteCommand(LONG v, const wchar_t* note) {
+    char b[64];
+    int n = snprintf(b, sizeof b, "luminosite %ld\r\n", (long)v);
+    HANDLE f = CreateFileW(kCmdFile, GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE) { Out(L"  ECHEC ecriture de %ls : %ls", kCmdFile, ErrText(GetLastError()).c_str()); return false; }
+    DWORD w = 0;
+    BOOL ok = WriteFile(f, b, (DWORD)n, &w, nullptr);
+    DWORD e = ok ? 0 : GetLastError();
+    CloseHandle(f);
+    if (!ok) { Out(L"  ECHEC ecriture de %ls : %ls", kCmdFile, ErrText(e).c_str()); return false; }
+    Out(L"  commande.txt = luminosite %ld%ls", (long)v, note);
+    return true;
+}
+
+// Le module (dans le service camera) applique-t-il « luminosite N » pendant un flux ?
+static void StreamCommand(const CtlInfo& b) {
+    bool known = b.curOk || b.defOk;
+    LONG orig = b.curOk ? b.cur : b.def;
+    LONG v = 220;
+    if (b.rangeOk && v > b.mx) {
+        Out(L"  220 depasse le maximum de la luminosite (%ld) : %ld est utilise", (long)b.mx, (long)b.mx);
+        v = b.mx;
+    }
+    WaitEnter(L"Decouvre l'objectif, ouvre l'application Camera de Windows sur Facecam corrigee, puis appuie sur Entree.");
+    if (!WriteCommand(v, L"")) return;
+    Sleep(3000);
+    if (known) { WriteCommand(orig, L" (valeur d'origine)"); Sleep(1500); }
+    else Out(L"  valeur d'origine inconnue : la luminosite n'est pas remise (a remettre dans le logiciel Elgato)");
+    wchar_t a = Ask(L"L'image est-elle devenue plus claire, puis revenue ? (o/n)");
+    Out(L"  reponse : %ls", a == L'o' ? L"oui" : a == L'n' ? L"non" : L"ni o ni n");
+}
+
+// FacecamVCam-Verif : commandes, carte du zoom, branchement, reglage pendant un flux.
+static int Verif() {
+    Out(L"=== FacecamVCam-Verif : verifications sur le PC ===");
+    WaitEnter(L"Ferme toute application qui utilise la camera (Camera, Teams, OBS...), puis appuie sur Entree.");
+    CtlInfo info[kNumCtls];
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) Out(L"ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?");
+    else {
+        Out(L"Facecam : %ls", link.c_str());
+        Reader r;
+        Watch(true, L"ouverture de la Facecam");
+        HRESULT hr = r.Open(link, true);
+        Watch(false);
+        IKsControl* ks = nullptr;
+        if (SUCCEEDED(hr)) hr = r.src->QueryInterface(IID_IKsControl_, (void**)&ks);
+        if (FAILED(hr)) Out(L"ECHEC ouverture de la Facecam : 0x%08lx", (unsigned long)hr);
+        else {
+            Out(L"\r\n1/4 Commandes de la camera (plage, pas, defaut, 10 lectures)");
+            for (int i = 0; i < kNumCtls; ++i) ProbeCtl(ks, kCtls[i], info[i]);
+            Out(L"\r\n2/4 Carte du zoom");
+            WaitEnter(L"Couvre l'objectif, puis appuie sur Entree.");
+            ZoomMap(r, ks, info[kZoom]);
+            ks->Release();
+        }
+    }                                                       // Facecam liberee avant le debranchement
+    Out(L"\r\n3/4 Branchement");
+    WaitEnter(L"Debranche la Facecam, attends 5 s, rebranche-la, puis appuie sur Entree.");
+    Out(L"  lecture du journal Windows dans 3 s...");
+    Sleep(3000);
+    CopyPnpEvents();
+    Out(L"\r\n4/4 Reglage pendant un flux");
+    for (int i = 0; i < 10 && FindLink(L"facecam").empty(); ++i) Sleep(1000);
+    Install();                                              // redeclare la camera virtuelle (necessaire apres un debranchement)
+    StreamCommand(info[kBright]);
+    Out(L"\r\nVerifications terminees. Resultats dans %ls\\verif.log et zoom-*.bmp.", kDataDir);
+    return 0;
+}
+
+// --- Relance logicielle (FacecamVCam-Relance) ---------------------------------------------
+static const wchar_t* kEvtSource = L"FacecamVCam-essai";
+
+// Source d'evenements du journal Application (textes des messages : ceux d'EventCreate.exe).
+static void RegisterEvtSource() {
+    std::wstring key = std::wstring(L"SYSTEM\\CurrentControlSet\\Services\\EventLog\\Application\\") + kEvtSource;
+    HKEY k = nullptr;
+    LSTATUS s = RegCreateKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr);
+    if (s == ERROR_SUCCESS) {
+        const wchar_t* msg = L"%SystemRoot%\\System32\\EventCreate.exe";
+        DWORD types = EVENTLOG_ERROR_TYPE | EVENTLOG_WARNING_TYPE | EVENTLOG_INFORMATION_TYPE;
+        s = RegSetValueExW(k, L"EventMessageFile", 0, REG_EXPAND_SZ, (const BYTE*)msg, (DWORD)((wcslen(msg) + 1) * sizeof(wchar_t)));
+        if (s == ERROR_SUCCESS) s = RegSetValueExW(k, L"TypesSupported", 0, REG_DWORD, (const BYTE*)&types, sizeof types);
+        RegCloseKey(k);
+    }
+    if (s == ERROR_SUCCESS) Out(L"  source d'evenements \"%ls\" enregistree (journal Application)", kEvtSource);
+    else Out(L"  ECHEC enregistrement de la source d'evenements \"%ls\" : %ls", kEvtSource, ErrText((DWORD)s).c_str());
+}
+
+// Identifiant d'instance a partir du lien symbolique de la camera :
+// \\?\usb#vid_0fd9&pid_0078&mi_00#7&xxx&0&0000#{guid}\global -> USB\VID_0FD9&PID_0078&MI_00\7&XXX&0&0000
+static std::wstring InstanceId(const std::wstring& link) {
+    std::wstring s = link;
+    if (s.compare(0, 4, L"\\\\?\\") == 0) s = s.substr(4);
+    size_t g = s.rfind(L"#{");
+    if (g != std::wstring::npos) s = s.substr(0, g);
+    for (auto& c : s) c = c == L'#' ? L'\\' : (wchar_t)towupper(c);
+    return s;
+}
+
+// Verifie l'identifiant aupres du gestionnaire de peripheriques et note son parent.
+static void LogDevNode(const std::wstring& inst) {
+    DEVINST dn = 0, parent = 0;
+    CONFIGRET cr = CM_Locate_DevNodeW(&dn, (DEVINSTID_W)inst.c_str(), CM_LOCATE_DEVNODE_NORMAL);
+    if (cr != CR_SUCCESS) { Out(L"  identifiant inconnu du gestionnaire de peripheriques (CR %lu)", (unsigned long)cr); return; }
+    wchar_t id[MAX_DEVICE_ID_LEN + 1] = {};
+    cr = CM_Get_Parent(&parent, dn, 0);
+    if (cr == CR_SUCCESS) cr = CM_Get_Device_IDW(parent, id, MAX_DEVICE_ID_LEN, 0);
+    if (cr == CR_SUCCESS) Out(L"  peripherique parent : %ls", id);
+    else Out(L"  peripherique parent illisible (CR %lu)", (unsigned long)cr);
+}
+
+// Lance pnputil /restart-device et recopie sa sortie et son code de retour au journal.
+static void RunPnputil(const std::wstring& inst) {
+    wchar_t sys[MAX_PATH] = {};
+    GetSystemDirectoryW(sys, MAX_PATH);
+    std::wstring cmd = L"\"" + std::wstring(sys) + L"\\pnputil.exe\" /restart-device \"" + inst + L"\"";
+    Out(L"  commande : %ls", cmd.c_str());
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 0)) { Out(L"  ECHEC creation du tuyau : %ls", ErrText(GetLastError()).c_str()); return; }
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    STARTUPINFOW si{}; si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = wr; si.hStdError = wr;
+    PROCESS_INFORMATION pi{};
+    std::vector<wchar_t> line(cmd.begin(), cmd.end()); line.push_back(0);
+    ULONGLONG t0 = GetTickCount64();
+    BOOL ok = CreateProcessW(nullptr, line.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+    DWORD ce = ok ? 0 : GetLastError();
+    CloseHandle(wr);
+    if (!ok) { Out(L"  ECHEC lancement de pnputil : %ls", ErrText(ce).c_str()); CloseHandle(rd); return; }
+    std::string out; bool done = false;
+    for (;;) {
+        DWORD avail = 0;
+        while (PeekNamedPipe(rd, nullptr, 0, nullptr, &avail, nullptr) && avail) {
+            char b[4096]; DWORD n = 0;
+            if (!ReadFile(rd, b, avail < sizeof b ? avail : (DWORD)sizeof b, &n, nullptr) || !n) break;
+            out.append(b, n);
+        }
+        if (done) break;
+        if (WaitForSingleObject(pi.hProcess, 200) == WAIT_OBJECT_0) done = true;    // derniere lecture du tuyau
+        else if (GetTickCount64() - t0 > 60000) { Out(L"  pnputil ne s'est pas termine en 60 s"); break; }
+    }
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    double secs = (GetTickCount64() - t0) / 1000.0;
+    std::wstring w;                                         // sortie en UTF-16, sinon dans la page de code de la console
+    if (out.size() >= 2 && out[1] == 0) w.assign((const wchar_t*)out.data(), out.size() / 2);
+    else if (!out.empty()) {
+        UINT cp = GetConsoleOutputCP();
+        if (!cp) cp = CP_OEMCP;
+        int n = MultiByteToWideChar(cp, 0, out.data(), (int)out.size(), nullptr, 0);
+        if (n > 0) { w.resize(n); MultiByteToWideChar(cp, 0, out.data(), (int)out.size(), &w[0], n); }
+    }
+    for (size_t a = 0; a < w.size();) {
+        size_t b = w.find(L'\n', a);
+        if (b == std::wstring::npos) b = w.size();
+        std::wstring l = w.substr(a, b - a);
+        while (!l.empty() && (l.back() == L'\r' || l.back() == L' ' || l.back() == 0)) l.pop_back();
+        if (!l.empty()) Out(L"  pnputil > %ls", l.c_str());
+        a = b + 1;
+    }
+    Out(L"  pnputil : code de retour %lu (%ls), en %.1f s", (unsigned long)code,
+        code == STILL_ACTIVE ? L"toujours en cours" : ErrText(code).c_str(), secs);
+    CloseHandle(pi.hThread); CloseHandle(pi.hProcess); CloseHandle(rd);
+}
+
+// Lance fn dans un fil et attend sa fin, ou un gel signale par la garde : le fil bloque
+// est alors abandonne (il ne pilote plus la garde) et le programme continue.
+static int RunWatched(LPTHREAD_START_ROUTINE fn, bool* frozen) {
+    *frozen = false;
+    ResetEvent(g_freezeEvt);
+    DWORD id = 0;
+    HANDLE t = CreateThread(nullptr, 0, fn, nullptr, CREATE_SUSPENDED, &id);
+    if (!t) { Out(L"ECHEC creation d'un fil : %ls", ErrText(GetLastError()).c_str()); return 1; }
+    g_owner = id;
+    ResumeThread(t);
+    HANDLE hs[2] = {t, g_freezeEvt};
+    DWORD w = WaitForMultipleObjects(2, hs, FALSE, INFINITE);
+    DWORD rc = 3;
+    if (w == WAIT_OBJECT_0) { GetExitCodeThread(t, &rc); g_owner = 0; }
+    else { *frozen = true; g_abandoned = true; g_owner = MAXDWORD; }
+    CloseHandle(t);
+    return (int)rc;
+}
+
+static DWORD WINAPI CyclesFacecam(LPVOID) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    int rc = Cycles(L"facecam", 10);
+    CoUninitialize();
+    return (DWORD)rc;
+}
+
+// Lecture d'images sur la vraie Facecam apres son redemarrage logiciel.
+static DWORD WINAPI ReadAfterRestart(LPVOID) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    std::wstring link;
+    for (int i = 0; i < 10 && (link = FindLink(L"facecam")).empty(); ++i) Sleep(1000);
+    DWORD rc = 0;
+    if (link.empty()) { Out(L"  ECHEC : Facecam introuvable apres le redemarrage."); rc = 1; }
+    else {
+        Watch(true, L"lecture apres le redemarrage logiciel");
+        ULONGLONG t0 = GetTickCount64();
+        {
+            Reader r;
+            HRESULT hr = r.Open(link, false);
+            if (SUCCEEDED(hr)) hr = r.Read(60, nullptr);
+            if (SUCCEEDED(hr)) Out(L"  60 images lues en %.1f s", (GetTickCount64() - t0) / 1000.0);
+            else { Out(L"  ECHEC lecture apres le redemarrage : 0x%08lx", (unsigned long)hr); rc = 3; }
+        }
+        Watch(false);
+    }
+    CoUninitialize();
+    return rc;
+}
+
+// FacecamVCam-Relance : un redemarrage logiciel (pnputil) debloque-t-il une Facecam gelee ?
+static int Relance() {
+    Out(L"=== FacecamVCam-Relance : redemarrage logiciel d'une Facecam gelee ===");
+    Out(L"Ce test gele la Facecam expres (demarrages rapides), puis la redemarre par logiciel.");
+    WaitEnter(L"Ferme toute application qui utilise la camera (Camera, Teams, OBS...), puis appuie sur Entree.");
+    RegisterEvtSource();
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?"); return 1; }
+    std::wstring inst = InstanceId(link);
+    Out(L"  Facecam : %ls", link.c_str());
+    Out(L"  identifiant d'instance : %ls", inst.c_str());
+    LogDevNode(inst);
+    Out(L"\r\n1/4 Gel provoque par des demarrages repetes de la vraie Facecam");
+    bool frozen = false;
+    int rc = RunWatched(CyclesFacecam, &frozen);
+    if (!frozen && rc == 0) Out(L"  pas de gel en 10 demarrages : le redemarrage logiciel est essaye quand meme");
+    else if (!frozen) Out(L"  demarrage en echec (code %d) : traite comme un gel", rc);
+    Out(L"\r\n2/4 Redemarrage logiciel de la Facecam (pnputil)");
+    RunPnputil(inst);
+    Out(L"\r\n3/4 Attente de 5 s, puis lecture d'images");
+    Sleep(5000);
+    bool frozen2 = false;
+    int rc2 = RunWatched(ReadAfterRestart, &frozen2);
+    bool ok = !frozen2 && rc2 == 0;
+    Out(ok ? L"  RESULTAT : la Facecam livre de nouveau des images apres le redemarrage logiciel."
+           : L"  RESULTAT : la Facecam ne livre pas d'images apres le redemarrage logiciel.");
+    Out(L"\r\n4/4 Evenements Kernel-PnP des 3 dernieres minutes");
+    CopyPnpEvents();
+    if (!ok) Out(L"\r\nDebranche la Facecam, attends 5 secondes et rebranche-la avant de lancer FacecamVCam-Verif.exe.");
+    return ok ? 0 : 3;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::wstring cmd = argc > 1 ? Lower(argv[1]) : L"";
     // Le meme programme sert aux deux : son nom de fichier choisit l'action au double-clic.
     if (cmd.empty() && Lower(SelfPath()).find(L"desinstall") != std::wstring::npos) cmd = L"desinstaller";
     if (cmd.empty() && Lower(SelfPath()).find(L"-activer") != std::wstring::npos) cmd = L"install";
     if (cmd.empty() && Lower(SelfPath()).find(L"-mesure") != std::wstring::npos) cmd = L"mesure";
+    if (cmd.empty() && Lower(SelfPath()).find(L"-relance") != std::wstring::npos) cmd = L"relance";
+    if (cmd.empty() && Lower(SelfPath()).find(L"-verif") != std::wstring::npos) cmd = L"verif";
     bool testMode = cmd.empty() && Lower(SelfPath()).find(L"-test") != std::wstring::npos;
     if (testMode) cmd = L"test";
-    g_interactive = cmd.empty() || cmd == L"installer" || cmd == L"desinstaller" || cmd == L"test" || cmd == L"mesure";
-    // Double-clic : installation complete en administrateur, puis diagnostic.
+    g_interactive = cmd.empty() || cmd == L"installer" || cmd == L"desinstaller" || cmd == L"test" || cmd == L"mesure" ||
+                    cmd == L"relance" || cmd == L"verif";
+    if (cmd == L"relance" || cmd == L"verif") g_logName = L"verif";
+    g_continueOnFreeze = cmd == L"relance";
+    // Double-clic, nom sans mode reconnu (FacecamVCam-Installer5.exe...) : installation complete
+    // en administrateur, puis diagnostic.
     if ((cmd.empty() || cmd == L"desinstaller") && !IsElevated())
         return RelaunchElevated(cmd.empty() ? L"installer" : L"desinstaller");
+    // Relance : source d'evenements dans HKLM et pnputil demandent les droits administrateur.
+    if (cmd == L"relance" && !IsElevated()) return RelaunchElevated(L"relance");
     CreateDirectoryW(kDataDir, nullptr);
+    g_freezeEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION, MFSTARTUP_FULL);
@@ -544,7 +1122,10 @@ int wmain(int argc, wchar_t** argv) {
         WaitEnter(L"\r\nAppuie sur Entree pour fermer.");
     }
     else if (cmd == L"cycles" && argc > 3) rc = Cycles(Lower(argv[2]), _wtoi(argv[3]));
-    else Out(L"usage : FacecamVCamSetup [installer | desinstaller | diagnostic | list | snap2 | cycles <facecam|virtuelle> <n>]");
+    else if (cmd == L"relance") { rc = Relance(); WaitEnter(L"\r\nAppuie sur Entree pour fermer."); }
+    else if (cmd == L"verif") { rc = Verif(); WaitEnter(L"\r\nAppuie sur Entree pour fermer."); }
+    else Out(L"usage : FacecamVCamSetup [installer | desinstaller | diagnostic | list | snap2 | cycles <facecam|virtuelle> <n> | verif | relance]");
+    if (g_abandoned) ExitProcess((UINT)rc);                // un fil reste bloque sur la camera gelee : pas de MFShutdown
     MFShutdown();
     CoUninitialize();
     return rc;

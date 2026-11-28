@@ -56,6 +56,36 @@ static int LoadSmoothing() {
     return f;
 }
 
+// Commande d'essai : C:\ProgramData\FacecamVCam\commande.txt (« luminosite N »), premiere ligne.
+// Elle est appliquee quand son contenu change pendant un flux.
+static std::wstring LoadCommand() {
+    std::wstring s;
+    FILE* fp = _wfopen(L"C:\\ProgramData\\FacecamVCam\\commande.txt", L"r");
+    if (fp) {
+        char line[128] = {};
+        if (fgets(line, sizeof line, fp))
+            for (const char* c = line; *c && *c != '\r' && *c != '\n'; ++c) if (*c >= 32 && *c < 127) s += (wchar_t)*c;
+        fclose(fp);
+    }
+    while (!s.empty() && s.back() == L' ') s.pop_back();
+    return s;
+}
+
+static const GUID kProcAmpSet = {0xC6E13360, 0x30AC, 0x11D0, {0xA1, 0x8C, 0x00, 0xA0, 0xC9, 0x11, 0x89, 0x56}};
+
+// Evenement « FacecamVCam-essai » 1 dans le journal Application : le service camera
+// (Service local) peut-il y ecrire ?
+static void ReportStartEvent() {
+    HANDLE h = RegisterEventSourceW(nullptr, L"FacecamVCam-essai");
+    if (!h) { Log(L"Evenement FacecamVCam-essai : RegisterEventSourceW impossible (erreur %lu)", GetLastError()); return; }
+    const wchar_t* msg = L"Facecam corrig\u00e9e : d\u00e9marrage du flux (essai)";
+    BOOL ok = ReportEventW(h, EVENTLOG_INFORMATION_TYPE, 0, 1, nullptr, 1, 0, &msg, nullptr);
+    DWORD e = ok ? 0 : GetLastError();
+    DeregisterEventSource(h);
+    if (ok) Log(L"Evenement FacecamVCam-essai 1 ecrit dans le journal Application");
+    else Log(L"Evenement FacecamVCam-essai : ReportEventW impossible (erreur %lu)", e);
+}
+
 static PixFmt ToPixFmt(const GUID& g) {
     if (g == MFVideoFormat_NV12) return PixFmt::NV12;
     if (g == MFVideoFormat_YUY2) return PixFmt::YUY2;
@@ -117,6 +147,7 @@ public:
         m_loggedFrame = false;
         m_frames = 0; m_startTick = m_cfgTick = GetTickCount64(); m_lastFrameTick = 0; m_active = true;
         m_dn.Reset(); m_force = LoadSmoothing();
+        m_cmd = LoadCommand(); m_cmdPending = false;      // une commande deja presente n'est pas rejouee
         Log(L"[flux %lu] lissage temporel : force %d", m_id, m_force);
         Log(L"[flux %lu] format %ls %ux%u, masquage %ls (%zu pixels)", m_id, FourCC(subtype).c_str(), w, h,
             !on ? L"desactive" : m_fmt == PixFmt::Unknown ? L"impossible pour ce format" : L"actif", d.size());
@@ -228,6 +259,7 @@ private:
                 }
             }
             PropVariantClear(&v);
+            ApplyCommand();                                 // hors du verrou du flux
         }
         IMFMediaSource* parent = nullptr;
         {
@@ -262,6 +294,15 @@ private:
             int f = LoadSmoothing();
             if (f != m_force) Log(L"[flux %lu] lissage : force %d (image %lu)", m_id, f, m_frames);
             m_force = f;
+            std::wstring c = LoadCommand();
+            if (c != m_cmd) {
+                m_cmd = c;
+                long v = 0;
+                if (swscanf(c.c_str(), L"luminosite %ld", &v) == 1) {
+                    m_cmdValue = v; m_cmdPending = true;
+                    Log(L"[flux %lu] commande lue : luminosite %ld (image %lu)", m_id, v, m_frames);
+                } else if (!c.empty()) Log(L"[flux %lu] commande inconnue : %ls", m_id, c.c_str());
+            }
         }
         if ((!m_on && m_force <= 0) || m_fmt == PixFmt::Unknown || m_w <= 0) { m_dn.Reset(); return; }
         IMFMediaBuffer* buf = nullptr;
@@ -310,6 +351,37 @@ private:
         SafeRelease(b2); SafeRelease(b1); SafeRelease(buf);
     }
 
+    // Applique la commande en attente par IKsControl sur la source interne, via la source
+    // parente qui relaie vers la vraie camera. Hors du verrou du flux : la source prend le sien.
+    void ApplyCommand() {
+        IMFMediaSource* parent = nullptr; LONG v = 0;
+        {
+            Lock l(m_cs);
+            if (!m_cmdPending || !m_parent) return;
+            m_cmdPending = false; v = m_cmdValue;
+            parent = m_parent; parent->AddRef();
+        }
+        IKsControl* ks = nullptr;
+        HRESULT hr = parent->QueryInterface(IID_IKsControl_, (void**)&ks);
+        if (SUCCEEDED(hr)) {
+            KSPROPERTY_VIDEOPROCAMP_S p{}; ULONG ret = 0;
+            p.Property.Set = kProcAmpSet; p.Property.Id = KSPROPERTY_VIDEOPROCAMP_BRIGHTNESS; p.Property.Flags = KSPROPERTY_TYPE_SET;
+            p.Value = v; p.Flags = KSPROPERTY_VIDEOPROCAMP_FLAGS_MANUAL;
+            hr = ks->KsProperty(&p.Property, sizeof p, &p, sizeof p, &ret);
+            Log(L"[flux %lu] luminosite %ld : SET hr=0x%08lx (propriete et tampon %u o, rendus %lu o)", m_id, (long)v,
+                (unsigned long)hr, (unsigned)sizeof p, (unsigned long)ret);
+            KSPROPERTY_VIDEOPROCAMP_S g{}; ret = 0;
+            g.Property.Set = kProcAmpSet; g.Property.Id = KSPROPERTY_VIDEOPROCAMP_BRIGHTNESS; g.Property.Flags = KSPROPERTY_TYPE_GET;
+            hr = ks->KsProperty(&g.Property, sizeof g, &g, sizeof g, &ret);
+            Log(L"[flux %lu] luminosite relue : %ld (GET hr=0x%08lx, rendus %lu o)", m_id, (long)g.Value, (unsigned long)hr,
+                (unsigned long)ret);
+            ks->Release();
+        } else {
+            Log(L"[flux %lu] luminosite %ld : IKsControl indisponible (0x%08lx)", m_id, (long)v, (unsigned long)hr);
+        }
+        parent->Release();
+    }
+
     LONG m_ref = 1;
     CRITICAL_SECTION m_cs;
     IMFMediaSource* m_parent = nullptr;
@@ -323,6 +395,7 @@ private:
     std::vector<Defect> m_defects;
     DWORD m_frames = 0; ULONGLONG m_startTick = 0, m_lastFrameTick = 0, m_cfgTick = 0; bool m_active = false;
     TemporalDenoiser m_dn; int m_force = 60;
+    std::wstring m_cmd; bool m_cmdPending = false; LONG m_cmdValue = 0;
 };
 
 // ---------------------------------------------------------------------------
@@ -446,6 +519,7 @@ public:
         ULONGLONG t0 = GetTickCount64();
         hr = m_dev->Start(pd, tf, pos);
         Log(L"Start : hr=0x%08lx en %.2f s", (unsigned long)hr, (GetTickCount64() - t0) / 1000.0);
+        ReportStartEvent();
         return hr;
     }
     STDMETHODIMP Stop() override {
@@ -545,8 +619,12 @@ private:
         KSPROPERTY_CAMERACONTROL_S p{}; ULONG ret = 0;
         p.Property.Set = kCamCtrl; p.Property.Id = KSPROPERTY_CAMERACONTROL_ZOOM; p.Property.Flags = KSPROPERTY_TYPE_GET;
         HRESULT hr = ks->KsProperty(&p.Property, sizeof p, &p, sizeof p, &ret);
-        if (SUCCEEDED(hr)) Log(L"Zoom camera = %ld", (long)p.Value);
-        else Log(L"Zoom : lecture impossible 0x%08lx", (unsigned long)hr);
+        if (SUCCEEDED(hr))
+            Log(L"Zoom camera = %ld (GET hr=0x%08lx, propriete et tampon %u o, rendus %lu o)", (long)p.Value,
+                (unsigned long)hr, (unsigned)sizeof p, (unsigned long)ret);
+        else
+            Log(L"Zoom : lecture impossible 0x%08lx (propriete et tampon %u o, rendus %lu o)", (unsigned long)hr,
+                (unsigned)sizeof p, (unsigned long)ret);
         ks->Release();
     }
 
