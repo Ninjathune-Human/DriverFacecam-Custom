@@ -1,0 +1,210 @@
+# DriverFacecam Custom : conception de la partie 1 (le cœur)
+
+Conçu avec l'utilisateur le 28/11/2026, après un essai réussi sur son PC. Les points marqués **(Choix de Claude)** sont des propositions qu'il n'a pas tranchées lui-même.
+
+## 1. Intention
+
+Remplacer Elgato Studio par un « driver » maison très léger pour la webcam **Elgato Facecam de première génération** (USB VID 0x0FD9, PID 0x0078), dans l'esprit de DriverSD-Neo Custom et DriverJBL-Q Custom.
+
+L'utilisateur s'en sert pour deux usages : **streams dans OBS** et **réunions Teams**. Il veut :
+
+- une image sans les pixels chauds de son capteur, qui apparaissent en points clairs dans les zones sombres ;
+- une image qui ne fourmille pas, sans perte de piqué ;
+- régler la balance des blancs, la luminosité et le contraste, avec une **proposition de correction automatique** ;
+- rien qui tourne en permanence.
+
+Le produit est une caméra virtuelle Windows, **« Facecam corrigée »**, que Teams, OBS ou toute autre application choisit comme une caméra normale. Une petite fenêtre, ouverte à la demande, sert aux réglages.
+
+## 2. Objectifs, non-objectifs, anti-objectifs
+
+**Objectifs de la partie 1**
+
+1. « Facecam corrigée » fiable : installation, réactivation automatique, protection contre les gels.
+2. Masquage des pixels chauds, avec étalonnage en un clic et prise en compte du zoom.
+3. Lissage temporel réglable.
+4. Balance des blancs, luminosité, contraste, et proposition de correction automatique.
+5. Fenêtre de réglage (maquette validée, §8).
+6. Dépôt GitHub, compilation et publication automatiques, mises à jour depuis la fenêtre.
+
+**Non-objectifs (parties suivantes, déjà convenues avec l'utilisateur)**
+
+- Partie 2 : les autres réglages d'image standard (exposition, zoom, saturation, netteté…).
+- Partie 3 : le canal HID propriétaire (enregistrement des réglages dans la caméra, voyant, réduction de bruit matérielle, mode de transfert USB). Le protocole n'est pas documenté ; USBPcap est déjà installé sur le PC pour l'observer.
+- Partie 4, optionnelle : plugin DriverSD-Neo pour piloter des préréglages depuis le Stream Deck.
+- Mise à jour du firmware de la Facecam : laissée à Elgato (risque de rendre la caméra inutilisable).
+- Autres modèles Elgato (Facecam MK.2, Pro, Neo, 4K).
+
+**Anti-objectifs (ce qui serait un échec même si ça marche)**
+
+- Un processus qui reste en mémoire en permanence, ou une icône dans la zone de notification.
+- Un flou visible ou une perte de piqué.
+- Une image qui change toute seule en plein stream (luminosité qui « respire », couleurs qui dérivent).
+- Une traînée derrière les mouvements.
+- Une caméra qui gèle et oblige à débrancher sans que rien ne le signale.
+
+## 3. Contraintes
+
+- **Windows 11, build 22621 ou plus récent.** L'API des caméras associées (`MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES`) l'exige. Le PC est en 26100 (24H2).
+- **Le module de la caméra virtuelle est chargé par le service caméra de Windows (Frame Server), sous le compte Service local.** Il doit donc être dans un dossier que seul un administrateur peut modifier (`C:\Program Files\DriverFacecam`), et son enregistrement COM est dans HKLM. Installer ou mettre à jour le module demande la confirmation de Windows ; c'est accepté par l'utilisateur.
+- **La Facecam gèle d'elle-même** quand on la redémarre plusieurs fois rapidement (mesuré sans la caméra virtuelle : gel au 2e démarrage, à 0,2 s du premier). Seul un débranchement la débloquait pendant l'essai.
+- **Après un débranchement de la Facecam, « Facecam corrigée » cesse de fonctionner** (ouverture en erreur 0x80070003) jusqu'à ce qu'on la redéclare (`MFCreateVirtualCamera` + `Start`, sans droits administrateur).
+- **La position des pixels chauds dépend du zoom de la caméra**, qui est un zoom numérique fait dans la caméra.
+- **Les réglages de la caméra sont perdus au débranchement** tant qu'on ne sait pas les enregistrer dans sa mémoire (partie 3).
+- Compilation : l'utilisateur n'a pas Visual Studio. Tout se compile en dehors de son PC (GitHub Actions). L'essai a été compilé avec MinGW-w64 sous Linux, sans dépendance hors système.
+- Pas de `.cmd` dans la chaîne d'installation : sur ce PC, chaque lancement de `cmd.exe` affiche « Le chemin d'accès spécifié est introuvable », et la copie d'un script a échoué sans explication. L'installeur est un exe.
+
+## 4. Approches envisagées
+
+| Approche | Principe | Décision |
+|---|---|---|
+| A. Filtre dans OBS | Plugin OBS qui masque et lisse | Écartée : OBS n'est pas installé, et Teams n'en profiterait qu'en gardant OBS ouvert pendant chaque réunion. |
+| **B. Caméra virtuelle Windows 11** | Source média qui enveloppe la vraie Facecam (`MFCreateVirtualCamera`, sur le modèle de l'exemple Microsoft « HWMediaSource ») | **Retenue par l'utilisateur.** Un seul correctif pour toutes les applications, rien de résident. |
+| C. Filtre greffé sur le pilote (DMFT) | Transformation insérée dans le pilote de la Facecam | Écartée : exige un paquet de pilote signé par Microsoft. |
+
+Pour la correction d'image, deux options ont été présentées : une correction continue dans le module (style auto-niveaux), ou une **proposition ponctuelle appliquée dans la caméra**. L'utilisateur a retenu la seconde (§7.5).
+
+## 5. Ce que l'essai a établi (28/11/2026)
+
+Sources de l'essai dans `essai/` (C++, MinGW). Mesures sur le PC de l'utilisateur :
+
+- La caméra virtuelle fonctionne : Windows fournit la Facecam au module, en NV12 par tampon GPU (application Caméra) comme en UYVY par tampon mémoire (lecteur Media Foundation). 14 255 images servies en 8 minutes sans incident.
+- Masquage : sur une image noire, les deux pixels chauds les plus forts passent de 173 et 170 à 2 et 20 (niveau du bruit). Aucun des 54 pixels repérés ne dépasse 60 avec masquage, contre 11 sans.
+- Lissage temporel à force 60 : fourmillement −50 % (écart moyen d'une image à la suivante, de 2,26 à 1,13), détails fins conservés (109 % de l'énergie de l'image moyenne). Sur séquence de synthèse : aucune traînée mesurable en mouvement rapide (6 px/image) ni lent (1 px/image). Coût : environ 2,2 ms par image 1080p (AVX2).
+- Zoom : le passage de « 120 % » (affiché par Elgato Studio) à 100 % correspond à un zoom centré de facteur 1,091 ; avec ce modèle, 4 pixels chauds se recalent à moins de 2 px.
+- Lecture du zoom par `KSPROPERTY_CAMERACONTROL_ZOOM` : valeur brute 1 au zoom 100 %. La lecture a échoué (0x80070018) dans certaines sessions ; à fiabiliser.
+- Le service caméra n'a jamais planté à cause du module (aucun rapport d'erreur Windows).
+
+## 6. Architecture
+
+| Élément | Emplacement | Rôle |
+|---|---|---|
+| `DriverFacecam.exe` | `C:\Program Files\DriverFacecam\` | Fenêtre de réglage, installeur, désinstalleur, réactivation (selon les arguments). |
+| `FacecamVCam.dll` | `C:\Program Files\DriverFacecam\` | Source média de « Facecam corrigée », chargée par le service caméra. |
+| Configuration, journal, étalonnage | `C:\ProgramData\DriverFacecam\` | Écriture autorisée aux utilisateurs et au Service local (droits posés par l'installeur). |
+| Tâche « DriverFacecam : réactivation » | Planificateur de tâches, utilisateur courant | Redéclare la caméra et réapplique les réglages gardés. |
+| Tâche « DriverFacecam : relance » | Planificateur de tâches, SYSTEM | Redémarre la Facecam par logiciel quand le module signale un gel. |
+
+**(Choix de Claude)** L'exe est dans Program Files avec la DLL, contrairement à DriverSD-Neo (`%LOCALAPPDATA%`), parce que les tâches planifiées et le module ne doivent lancer ou lire que des fichiers protégés en écriture.
+
+La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la même allure et la même technique.
+
+## 7. Fonctionnement
+
+### 7.1 Installation et désinstallation
+
+- **Installation**, au premier lancement de l'exe téléchargé (il demande les droits administrateur) :
+  1. copie de l'exe et de la DLL dans `C:\Program Files\DriverFacecam\` (arrêt préalable des services `FrameServerMonitor` et `FrameServer` si la DLL est déjà chargée) ;
+  2. enregistrement COM de la DLL ;
+  3. dossier `C:\ProgramData\DriverFacecam\` avec ses droits ;
+  4. création des deux tâches planifiées et d'une source « DriverFacecam » dans le journal d'événements Windows ;
+  5. déclaration de « Facecam corrigée » ;
+  6. raccourci dans le menu Démarrer et entrée dans « Applications installées » ;
+  7. ouverture de la fenêtre.
+- **(Choix de Claude)** L'installation retire d'abord l'essai du 28/11 (caméra virtuelle « Facecam corrigée » de l'essai, CLSID `{5F3A9C21-7D4E-4B8A-9E61-2C8F0B47D395}`, dossiers `C:\Program Files\FacecamVCam` et `C:\ProgramData\FacecamVCam`), pour qu'il n'existe jamais deux caméras du même nom.
+- **(Choix de Claude)** La liste de pixels chauds de l'essai (`essai/pixels-zoom100.txt`, 54 points) sert de liste initiale : le masquage marche avant le premier étalonnage.
+- **(Choix de Claude)** Caméra virtuelle déclarée pour l'utilisateur courant (`MFVirtualCameraAccess_CurrentUser`), comme pendant l'essai.
+- **Désinstallation**, depuis la fenêtre ou « Applications installées » de Windows : retrait de la caméra virtuelle, des tâches, de l'enregistrement COM et des fichiers. La configuration dans ProgramData est proposée à la suppression.
+- Rien ne reste en mémoire après l'installation.
+
+### 7.2 Réactivation automatique
+
+- La tâche « réactivation » se déclenche **à l'ouverture de session** et **au branchement de la Facecam**. Elle lance `DriverFacecam.exe /reactiver`, qui redéclare « Facecam corrigée », réapplique les réglages gardés (§7.5) et se termine.
+- Le déclencheur exact au branchement (événement de journal Windows à surveiller) est à déterminer et à vérifier.
+
+### 7.3 Protection contre les gels
+
+- **Délai minimal entre deux démarrages** de la vraie Facecam : 2 s **(Choix de Claude)**. Si une application redémarre la caméra plus vite, le module retarde le démarrage.
+- **Détection :** si aucune image n'arrive 4 s après un démarrage, le module écrit un événement dans le journal Windows.
+- **Relance :** la tâche « relance » (SYSTEM), déclenchée par cet événement, redémarre la Facecam (`pnputil /restart-device` sur son identifiant d'instance), puis lance la réactivation.
+- Il faut **vérifier qu'un redémarrage logiciel débloque la Facecam** comme un débranchement. Sinon, la fenêtre affiche « Facecam gelée : débranche-la et rebranche-la », et rien de plus.
+- La fenêtre affiche l'état : « Facecam corrigée active », « Facecam absente », « Facecam gelée ».
+
+### 7.4 Pixels chauds
+
+- **Étalonnage**, bouton « Étalonner » :
+  1. la fenêtre demande de couvrir l'objectif ;
+  2. elle passe la caméra en zoom 100 % et en exposition automatique le temps de la mesure, puis restaure les réglages ;
+  3. elle lit deux images à 1,5 s d'intervalle ;
+  4. elle retient les points présents aux mêmes coordonnées dans les deux images, à plus de 60 niveaux au-dessus de la médiane locale (fenêtre 15 × 15) ;
+  5. rayon 3 si le point s'étend sur 5 px ou plus, 2 sinon ;
+  6. elle enregistre la liste (coordonnées au zoom 100 %) et affiche le nombre trouvé.
+- **Masquage** dans le module (algorithme de `essai/src/mask.cpp`) : chaque carré est remplacé par une interpolation depuis les pixels qui l'entourent, sur la luma et la chroma, pour NV12, YUY2, UYVY et RGB32.
+- **Zoom :** au démarrage du flux, le module lit le zoom de la caméra et recalcule les positions (zoom centré). La correspondance entre valeur brute de zoom et facteur d'échelle est à établir par mesure ; un point est déjà connu (« 120 % » d'Elgato Studio = facteur 1,091). Si le zoom est illisible, le module garde le dernier zoom connu et le note au journal.
+- Interrupteur pour couper le masquage.
+
+### 7.5 Balance des blancs, luminosité, contraste et proposition de correction
+
+- **Curseurs** : balance des blancs (2800 à 12 500 K, pas de 100), luminosité (0 à 255), contraste (0 à 10), plus un interrupteur **Auto** pour la balance des blancs de la caméra. Ce sont les commandes UVC standard de la Facecam : le réglage se fait dans la caméra, sans calcul pour le PC.
+- **« Proposer une correction »**, seul bouton principal de la fenêtre :
+  - analyse des images en cours, puis réglage des trois valeurs en boucle fermée (2 ou 3 passes, environ 1 s) ;
+  - cibles **(Choix de Claude)** : couleur moyenne neutre sur les zones ni sombres ni saturées ; luminance moyenne pondérée au centre autour de 45 % ; étendue entre les centiles 2 et 98 d'environ 85 % de la plage, avec moins de 1 % de pixels écrêtés ;
+  - la proposition coupe la balance des blancs automatique ;
+  - « Garder » prend la place exacte de « Proposer une correction », « Annuler » à côté ; « Annuler » rétablit les valeurs précédentes, y compris l'état Auto.
+- **Réglages gardés** : enregistrés dans la configuration et **réappliqués à chaque branchement** par la réactivation. Mention en bas de la fenêtre : « Réappliqués à chaque branchement ».
+- Pas d'aperçu dans la fenêtre : l'utilisateur voit l'effet dans OBS ou Teams.
+
+**À trancher par le constructeur**, en le vérifiant tôt : comment la fenêtre règle la caméra et obtient des images pendant qu'une application utilise « Facecam corrigée » (la vraie Facecam est alors réservée à la caméra virtuelle). Pistes, dans l'ordre :
+
+1. `IMFVirtualCamera::SendCameraProperty`, relayé par le module vers la Facecam, avec un jeu de propriétés maison pour lire les statistiques d'image calculées par le module ;
+2. un échange par fichiers dans ProgramData, que le module relit deux fois par seconde (méthode éprouvée pendant l'essai) ;
+3. quand aucune application n'utilise la caméra, la fenêtre l'ouvre elle-même le temps de la mesure.
+
+### 7.6 Lissage temporel
+
+- Algorithme de `essai/src/denoise.cpp`, appliqué après le masquage. Chaque échantillon est moyenné avec son historique tant qu'il varie de moins d'un seuil, et repris tel quel au-delà de deux fois ce seuil, avec une transition entre les deux.
+- Force de 0 à 100, **60 par défaut** ; seuil de 2 à 10 niveaux ; part de l'image courante de 100 % à 25 %.
+- Prise en compte en moins d'une seconde, même pendant un flux.
+- Deux versions du calcul : AVX2 si le processeur l'a, SSE2 sinon.
+
+### 7.7 Journal
+
+`C:\ProgramData\DriverFacecam\journal.log`, limité en taille **(Choix de Claude : 1 Mo, puis l'ancien est renommé `.old`)**. Le module y note les démarrages, le nombre d'images par session, les gels, le zoom et les changements de réglage.
+
+## 8. Fenêtre de réglage
+
+Maquette validée par l'utilisateur :
+
+- **En-tête** : « DriverFacecam » et l'état de la caméra (point de couleur et libellé).
+- **Section « Image »**, repliable avec chevron : balance des blancs (curseur, valeur en K, interrupteur Auto), luminosité, contraste, ligne de message, puis « Proposer une correction » à droite.
+- **Section « Correction »**, repliable avec chevron : « Pixels chauds » (nombre masqué, zoom de référence, interrupteur), bouton « Étalonner », « Lissage » (curseur 0 à 100).
+- **Pied** : numéro de version, « Réappliqués à chaque branchement », et emplacement du bouton de mise à jour quand une version existe.
+- Ouverte à la demande depuis le menu Démarrer ; fermer la fenêtre ferme l'application.
+- Respect du cahier des charges design de l'utilisateur : boutons pilule, un seul bouton principal, chevrons d'état, commandes qui ne changent jamais de place, souris, clavier et tactile.
+- **(Choix de Claude)** Police Instrument Sans et thème clair ou sombre selon Windows, comme DriverSD-Neo.
+
+## 9. Publication et mises à jour
+
+- Dépôt `ninjathune-human/DriverFacecam-Custom`, compilé par GitHub Actions, version `v1.0.N` (N = numéro du workflow). Bannière, `index.html` pour GitHub Pages, README en français.
+- Après chaque publication réussie, le workflow déplace le tag `deploye` sur le commit publié.
+- **Mises à jour** depuis la fenêtre, comme DriverSD-Neo : vérification à l'ouverture de la fenêtre (elle n'est pas résidente), pastille, téléchargement depuis les releases GitHub, contrôle de l'empreinte SHA-256. Le remplacement des fichiers de Program Files demande la confirmation de Windows.
+- **(Choix de Claude)** Remplacer la DLL oblige à arrêter le service caméra. Si une application utilise « Facecam corrigée », la fenêtre prévient que l'image sera coupée quelques secondes et attend la confirmation.
+
+## 9 bis. Points à vérifier en premier
+
+Avant de construire la fenêtre, le plan commence par ces vérifications, car elles peuvent changer la solution :
+
+1. Teams (nouvelle version) et OBS listent et utilisent « Facecam corrigée ».
+2. Dialogue fenêtre / module pendant qu'une application utilise la caméra (§7.5).
+3. Redémarrage logiciel d'une Facecam gelée (§7.3).
+4. Déclencheur de la tâche au branchement (§7.2).
+5. Lecture fiable du zoom et correspondance avec le facteur d'échelle (§7.4).
+
+## 10. Laissé au constructeur
+
+- Langage (C ou C++) et outils de compilation, tant que le résultat ne dépend que de DLL système et que la DLL est compilée sans exceptions qui traversent COM.
+- Format des fichiers de configuration.
+- Mécanisme exact de dialogue fenêtre / module (§7.5).
+- Événement déclencheur du branchement (§7.2).
+- Correspondance valeur de zoom / facteur d'échelle (§7.4).
+- Organisation du code de la fenêtre WebView2.
+
+## 11. Vérifications attendues sur le PC de l'utilisateur
+
+1. Installation par un double-clic, sans script.
+2. Teams et OBS voient « Facecam corrigée » ; l'image est masquée et lissée.
+3. Débrancher puis rebrancher la Facecam : « Facecam corrigée » revient seule, réglages gardés réappliqués.
+4. Redémarrages rapides de la caméra : pas de gel, ou gel détecté et relance automatique.
+5. Étalonnage objectif couvert : liste cohérente avec celle de l'essai (54 points au zoom 100 %).
+6. Changement de zoom : les pixels chauds restent masqués.
+7. « Proposer une correction » puis « Annuler » : retour exact à l'état précédent.
+8. Aucun processus DriverFacecam en mémoire une fois la fenêtre fermée.
