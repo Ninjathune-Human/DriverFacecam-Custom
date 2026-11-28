@@ -1,6 +1,7 @@
 /* simcam.h - camera simulee pour les tests : reglages en memoire (comme fakecam), journal date des reglages,
    et image d'une carte grise texturee rendue a partir de la scene et des reglages en vigueur.
-   Modele : Y = borne(128 + (Y_scene - 128) x (0,6 + 0,08 x contraste) + (luminosite - 128) x 0,5) ;
+   Modele : Y = borne(128 + (Y_scene - 128) x (0,6 + 0,08 x contraste) + (luminosite - 128) x pente_lum),
+            pente_lum = 0,5 par defaut ;
             Cr - Cb = 0,12 x gain x (mired(K_scene) - mired(K_regle)), K_regle = K_scene en auto ; mired(K) = 1e6 / K.
    Un reglage n'agit sur l'image qu'apres latence_ms (get rend tout de suite la valeur demandee). */
 #ifndef DFC_SIMCAM_H
@@ -33,6 +34,7 @@ typedef struct {
     double y_scene;                 /* exposition : Y moyen de la scene */
     double amplitude;               /* etendue de la texture (Y_scene va de y - 5/12 a y + 7/12 de l'amplitude) */
     double gain;                    /* gain couleur de la camera, inconnu du code teste */
+    double pente_lum;               /* niveaux de Y par pas de luminosite, inconnu du code teste */
     int nset;                       /* nombre d'appels a set (reussis ou non) */
     unsigned fail_get, fail_set;    /* bit c : get ou set de la commande c echoue */
     int log_ctl[SIM_LOG_MAX], log_val[SIM_LOG_MAX];
@@ -84,6 +86,7 @@ static inline void sim_init(simcam *s, cam_ops *ops, double k_scene, double y_sc
     s->y_scene = y_scene;
     s->amplitude = SIM_AMPLITUDE;
     s->gain = gain;
+    s->pente_lum = 0.5;
     ops->ctx = s;
     ops->get = sim_get;
     ops->set = sim_set;
@@ -128,7 +131,7 @@ static inline double sim_y(const simcam *s, int x, int y)
     double u = sim_alea((uint32_t)x, (uint32_t)y, 1u);
     double ys = s->y_scene + s->amplitude * ((u + u * u) / 2.0 - 5.0 / 12.0);
     double k = 0.6 + 0.08 * sim_eff(s, CTL_CONTRASTE);
-    double v = 128.0 + (ys - 128.0) * k + (sim_eff(s, CTL_LUMINOSITE) - 128.0) * 0.5;
+    double v = 128.0 + (ys - 128.0) * k + (sim_eff(s, CTL_LUMINOSITE) - 128.0) * s->pente_lum;
     return v < 0.0 ? 0.0 : v > 255.0 ? 255.0 : v;
 }
 

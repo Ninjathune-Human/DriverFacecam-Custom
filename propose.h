@@ -34,6 +34,7 @@ typedef struct {
     op_etat etat;
     int termine;                /* 1 apres OP_FINI ou OP_ECHEC */
     int erreur_reglage;         /* la coupure de l'auto a echoue dans prop_begin */
+    int sans_couleur;           /* moins de 1 % de pixels neutres a la premiere mesure : balance remise */
     uint64_t t_debut, t_reglage;
     image_vals cur;             /* valeurs appliquees a la camera */
     int a_prec;                 /* une mesure precedente existe (pour les pentes) */
@@ -45,17 +46,24 @@ typedef struct {
     char message[160];          /* UTF-8 */
 } prop_op;
 
-/* Lit avant (auto compris ; valeur illisible -> valeur par defaut) et coupe l'auto. Si le kelvin est illisible,
-   la proposition part de RG_DEF_KELVIN, regle explicitement. */
+/* Lit avant (auto compris) et coupe l'auto. Auto, luminosite ou contraste illisible : OP_ECHEC immediat
+   « Réglage de la caméra impossible », rien n'est regle. Kelvin illisible : la proposition part de
+   RG_DEF_KELVIN, regle explicitement. */
 void prop_begin(prop_op *op, const cam_ops *cam, uint64_t now_ms);
 
 /* Une mesure sur la premiere image 400 ms au moins apres chaque reglage, 3 passes au plus, 5 s au plus depuis
-   prop_begin. OP_FINI : proposition = valeurs appliquees, laissees dans la camera (Garder ou Annuler).
-   OP_ECHEC : avant remis par prop_restore. Une fois termine, renvoie l'etat final sans rien faire. */
+   prop_begin. Premiere mesure avec moins de 1 % de pixels neutres : balance des blancs remise comme avant
+   (kelvin puis auto), exclue des cibles ensuite, et message suffixe de « ; balance des blancs inchangée
+   (aucune zone neutre) ». OP_FINI : proposition = valeurs appliquees, laissees dans la camera (Garder ou
+   Annuler). OP_ECHEC : avant remis par prop_restore. Une fois termine, renvoie l'etat final sans rien faire. */
 op_etat prop_frame(prop_op *op, const frame *f, uint64_t now_ms, const cam_ops *cam);
 
-/* Remet exactement v : kelvin, luminosite, contraste, puis l'auto en dernier. Un reglage refuse n'empeche pas
-   les suivants. */
+/* Termine une operation en cours en OP_ECHEC « Interrompu », sans toucher la camera. Sans effet si deja
+   terminee. */
+void prop_abort(prop_op *op);
+
+/* Remet exactement v : auto coupe en premier si v->auto_bb vaut 0 ; puis kelvin, luminosite, contraste ;
+   auto remis en dernier si v->auto_bb vaut 1. Un reglage refuse n'empeche pas les suivants. */
 void prop_restore(const image_vals *v, const cam_ops *cam);
 
 #ifdef __cplusplus

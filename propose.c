@@ -121,18 +121,20 @@ static int luminosite_de(double l)
 
 /* Pas de reglage avec les pentes g_coul ((Cr - Cb) par mired) et g_lum (Y par pas de luminosite).
    Chaque valeur hors tolerance est visee au centre de sa cible ; une valeur dans la tolerance ne bouge pas,
-   sauf la luminosite qui compense le deplacement de y_centre prevu quand le contraste change. */
-static int etape(const img_stats *s, const image_vals *cur, image_vals *next, double g_coul, double g_lum)
+   sauf la luminosite qui compense le deplacement de y_centre prevu quand le contraste change.
+   couleur 0 : balance des blancs hors des cibles, kelvin et auto laisses tels quels. */
+static int etape(const img_stats *s, const image_vals *cur, image_vals *next, double g_coul, double g_lum,
+                 int couleur)
 {
     int etendue = s->p98 - s->p2;
     int ecrete = !(s->ecretes < ECRETES_MAX);
-    int ok_coul = s->n_neutres <= 0 || fabs(s->chaud) <= CHAUD_TOL;
+    int ok_coul = !couleur || s->n_neutres <= 0 || fabs(s->chaud) <= CHAUD_TOL;
     int ok_lum = fabs(s->y_centre - Y_CIBLE) <= Y_TOL;
     int ok_con = abs(etendue - ETENDUE_CIBLE) <= ETENDUE_TOL && !ecrete;
     int con = cur->contraste;
 
     *next = *cur;
-    next->auto_bb = 0;
+    if (couleur) next->auto_bb = 0;
     if (ok_coul && ok_lum && ok_con) return 1;
 
     /* chaud = g x (mired(scene) - mired(reglage)) : chaud > 0 -> plus de mireds -> moins de kelvins */
@@ -160,21 +162,31 @@ static int etape(const img_stats *s, const image_vals *cur, image_vals *next, do
 int prop_step(const img_stats *s, const image_vals *cur, image_vals *next)
 {
     if (!s || !cur || !next) return 0;
-    return etape(s, cur, next, G_COUL_NOM, G_LUM_NOM);
+    return etape(s, cur, next, G_COUL_NOM, G_LUM_NOM, 1);
 }
 
 void prop_restore(const image_vals *v, const cam_ops *cam)
 {
     if (!v || !cam || !cam->set) return;
+    /* auto coupe d'abord (le kelvin est alors accepte), ou remis en dernier */
+    if (!v->auto_bb) cam->set(cam->ctx, CTL_BB_AUTO, v->auto_bb);
     cam->set(cam->ctx, CTL_KELVIN, v->kelvin);
     cam->set(cam->ctx, CTL_LUMINOSITE, v->luminosite);
     cam->set(cam->ctx, CTL_CONTRASTE, v->contraste);
-    cam->set(cam->ctx, CTL_BB_AUTO, v->auto_bb);
+    if (v->auto_bb) cam->set(cam->ctx, CTL_BB_AUTO, v->auto_bb);
+}
+
+static void termine_echec(prop_op *op, const char *msg)
+{
+    op->proposition = op->avant;
+    op->etat = OP_ECHEC;
+    op->termine = 1;
+    snprintf(op->message, sizeof op->message, "%s", msg);
 }
 
 void prop_begin(prop_op *op, const cam_ops *cam, uint64_t now_ms)
 {
-    int v, kelvin_lu = 0;
+    int v, kelvin_lu = 0, lu = 0;
     if (!op) return;
     memset(op, 0, sizeof *op);
     op->etat = OP_EN_COURS;
@@ -186,10 +198,15 @@ void prop_begin(prop_op *op, const cam_ops *cam, uint64_t now_ms)
     op->avant.luminosite = RG_DEF_LUM;
     op->avant.contraste = RG_DEF_CON;
     if (cam && cam->get) {
-        if (cam->get(cam->ctx, CTL_BB_AUTO, &v) == 0) op->avant.auto_bb = v;
+        if (cam->get(cam->ctx, CTL_BB_AUTO, &v) == 0) { op->avant.auto_bb = v; lu++; }
         if (cam->get(cam->ctx, CTL_KELVIN, &v) == 0) { op->avant.kelvin = v; kelvin_lu = 1; }
-        if (cam->get(cam->ctx, CTL_LUMINOSITE, &v) == 0) op->avant.luminosite = v;
-        if (cam->get(cam->ctx, CTL_CONTRASTE, &v) == 0) op->avant.contraste = v;
+        if (cam->get(cam->ctx, CTL_LUMINOSITE, &v) == 0) { op->avant.luminosite = v; lu++; }
+        if (cam->get(cam->ctx, CTL_CONTRASTE, &v) == 0) { op->avant.contraste = v; lu++; }
+    }
+    /* sans auto, luminosite ou contraste, avant ne pourrait pas etre remis : rien n'est encore regle */
+    if (lu < 3) {
+        termine_echec(op, "Réglage de la caméra impossible");
+        return;
     }
     op->cur = op->avant;
     op->cur.auto_bb = 0;
@@ -206,11 +223,14 @@ void prop_begin(prop_op *op, const cam_ops *cam, uint64_t now_ms)
 static op_etat echec(prop_op *op, const cam_ops *cam, const char *msg)
 {
     prop_restore(&op->avant, cam);
-    op->proposition = op->avant;
-    op->etat = OP_ECHEC;
-    op->termine = 1;
-    snprintf(op->message, sizeof op->message, "%s", msg);
+    termine_echec(op, msg);
     return OP_ECHEC;
+}
+
+void prop_abort(prop_op *op)
+{
+    if (!op || op->termine) return;
+    termine_echec(op, "Interrompu");
 }
 
 static op_etat fini(prop_op *op)
@@ -218,8 +238,9 @@ static op_etat fini(prop_op *op)
     op->proposition = op->cur;
     op->etat = OP_FINI;
     op->termine = 1;
-    snprintf(op->message, sizeof op->message, "Proposition : %d K, luminosité %d, contraste %d",
-             op->cur.kelvin, op->cur.luminosite, op->cur.contraste);
+    snprintf(op->message, sizeof op->message, "Proposition : %d K, luminosité %d, contraste %d%s",
+             op->cur.kelvin, op->cur.luminosite, op->cur.contraste,
+             op->sans_couleur ? " ; balance des blancs inchangée (aucune zone neutre)" : "");
     return OP_FINI;
 }
 
@@ -229,7 +250,7 @@ static void estime_pentes(prop_op *op, const img_stats *s)
     const img_stats *p = &op->st_prec;
     const image_vals *a = &op->v_prec, *b = &op->cur;
     if (!op->a_prec) return;
-    if (p->n_neutres > 0 && s->n_neutres > 0) {
+    if (!op->sans_couleur && p->n_neutres > 0 && s->n_neutres > 0) {
         double dm = 1e6 / borne(b->kelvin, RG_KELVIN_MIN, RG_KELVIN_MAX)
                   - 1e6 / borne(a->kelvin, RG_KELVIN_MIN, RG_KELVIN_MAX);
         if (fabs(dm) >= SECANTE_MIRED_MIN) {
@@ -237,8 +258,9 @@ static void estime_pentes(prop_op *op, const img_stats *s)
             if (g >= G_COUL_NOM / G_RAPPORT_MAX && g <= G_COUL_NOM * G_RAPPORT_MAX) op->g_coul = g;
         }
     }
-    /* sans ecretage seulement (il fausse la reponse) ; le contraste change est retire avec le modele nominal */
-    if (p->ecretes < ECRETES_MAX && s->ecretes < ECRETES_MAX) {
+    /* aussi sur une image ecretee (y_centre reste monotone en luminosite) ; le contraste change est retire avec
+       le modele nominal */
+    {
         double r = gain_contraste(b->contraste) / gain_contraste(a->contraste);
         double den = (b->luminosite - 128) - r * (a->luminosite - 128);
         if (fabs(den) >= SECANTE_LUM_MIN) {
@@ -246,6 +268,21 @@ static void estime_pentes(prop_op *op, const img_stats *s)
             if (g >= G_LUM_NOM / G_RAPPORT_MAX && g <= G_LUM_NOM * G_RAPPORT_MAX) op->g_lum = g;
         }
     }
+}
+
+/* Balance des blancs remise comme avant (kelvin, puis auto), seulement ce qui change ; -1 si refuse. */
+static int remet_balance(prop_op *op, const cam_ops *cam)
+{
+    if (!cam || !cam->set) return -1;
+    if (op->cur.kelvin != op->avant.kelvin) {
+        if (cam->set(cam->ctx, CTL_KELVIN, op->avant.kelvin) != 0) return -1;
+        op->cur.kelvin = op->avant.kelvin;
+    }
+    if (op->cur.auto_bb != op->avant.auto_bb) {
+        if (cam->set(cam->ctx, CTL_BB_AUTO, op->avant.auto_bb) != 0) return -1;
+        op->cur.auto_bb = op->avant.auto_bb;
+    }
+    return 0;
 }
 
 /* Applique les valeurs qui changent ; -1 si la camera en refuse une. */
@@ -282,8 +319,15 @@ op_etat prop_frame(prop_op *op, const frame *f, uint64_t now_ms, const cam_ops *
     if (prop_stats(f, &st) != 0) return echec(op, cam, "Format d'image non pris en charge");
 
     op->passes++;
+    /* premiere mesure avec moins de 1 % de pixels neutres : la couleur ne peut pas etre jugee (dominante
+       peut-etre creee par la coupure de l'auto) ; balance des blancs remise, puis exclue des cibles */
+    if (op->passes == 1 && (long long)st.n_neutres * 100 < (long long)(f->w / 2) * (f->h / 2)) {
+        op->sans_couleur = 1;
+        if (remet_balance(op, cam) != 0) return echec(op, cam, "Réglage de la caméra impossible");
+        op->t_reglage = now_ms;
+    }
     estime_pentes(op, &st);
-    atteint = etape(&st, &op->cur, &next, op->g_coul, op->g_lum);
+    atteint = etape(&st, &op->cur, &next, op->g_coul, op->g_lum, !op->sans_couleur);
     if (atteint || op->passes >= PASSES_MAX || memcmp(&next, &op->cur, sizeof next) == 0) return fini(op);
     op->st_prec = st;
     op->v_prec = op->cur;
