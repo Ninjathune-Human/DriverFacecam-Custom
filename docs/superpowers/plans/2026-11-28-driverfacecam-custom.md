@@ -15,7 +15,7 @@
 - Nom affiché `DriverFacecam Custom`, titre de fenêtre « DriverFacecam ». Exe `DriverFacecam.exe`, module `FacecamVCam.dll`, tous deux dans `C:\Program Files\DriverFacecam\`. Dépôt `ninjathune-human/DriverFacecam-Custom`.
 - Caméra virtuelle « Facecam corrigée » : `MFVirtualCameraType_SoftwareCameraSource`, `MFVirtualCameraLifetime_System`, `MFVirtualCameraAccess_CurrentUser`, associée à la Facecam par `AddDeviceSourceInfo`. CLSID `{CCCBEE15-27EA-4B2E-AA27-F50B106C08FA}`. CLSID de l'essai, à retirer : `{5F3A9C21-7D4E-4B8A-9E61-2C8F0B47D395}`.
 - Facecam : VID `0x0FD9`, PID `0x0078` (`0x0077` en USB 2, reconnue aussi pour la présence).
-- Données : `C:\ProgramData\DriverFacecam\` avec les droits SDDL de l'essai `D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;LS)(A;OICI;0x1301bf;;;BU)`. Fichiers : `reglages.json`, `pixels.txt`, `commande.json`, `etat.json`, `journal.log` (et `journal.log.old`).
+- Données : `C:\ProgramData\DriverFacecam\`, propriétaire Administrateurs, droits SDDL `D:(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;;0x1200af;;;LS)(A;OIIO;0x1301bf;;;LS)(A;;0x1200af;;;BU)(A;OIIO;0x1301bf;;;BU)` (utilisateurs et Service local : ni suppression ni renommage du dossier, fichiers modifiables). Fichiers : `reglages.json`, `pixels.txt`, `commande.json`, `etat.json`, `journal.log` (et `journal.log.old`).
 - Tâches planifiées : « DriverFacecam : réactivation » (utilisateur courant, `/reactiver`) et « DriverFacecam : relance » (SYSTEM, `/relancer`). Source du journal d'événements « DriverFacecam », journal Application, événement 1 = gel.
 - Windows 11 build 22621 ou plus récent, vérifié par l'installeur (sinon message et arrêt).
 - Rien de résident, aucune icône dans la zone de notification. Fermer la fenêtre termine le processus.

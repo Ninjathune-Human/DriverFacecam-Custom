@@ -46,6 +46,10 @@ static int installer_depuis_telechargement(void)
     wchar_t sid[200], args[256];
     DWORD code = STILL_ACTIVE;
     int rc;
+    if (!inst_windows_ok()) {                       /* avant la demande des droits ; l'installeur le reverifie */
+        inst_message(MB_ICONERROR, L"DriverFacecam demande Windows 11 2022 ou plus r\u00e9cent");
+        return 1;
+    }
     if (inst_sid_courant(sid, 200) == 0) swprintf(args, 256, L"/installer %ls", sid);
     else swprintf(args, 256, L"/installer");
     rc = eleve(args, L"Installation annulée");

@@ -61,6 +61,31 @@ int ip_fichier_produit(const wchar_t *nom);
 /* 1 si nom finit par « .supprime » : fichier utilise, renomme puis supprime au prochain redemarrage. */
 int ip_deja_supprime(const wchar_t *nom);
 
+/* Relance (tache SYSTEM) : au plus un redemarrage de la Facecam par IP_RELANCE_INTERVALLE_MS. 1 si un
+   redemarrage est permis a maintenant_ms, le dernier datant de derniere_ms (0 : jamais ; une date dans le futur,
+   horloge reculee, ne bloque pas). Heures en ms depuis 1970. */
+#define IP_RELANCE_INTERVALLE_MS 120000ULL
+int ip_relance_permise(unsigned long long maintenant_ms, unsigned long long derniere_ms);
+
+/* Evenements du journal Application, source « DriverFacecam ». 1 est ecrit par le module (gel) et declenche la
+   tache de relance : la relance n'ecrit jamais que les suivants. */
+#define IP_EV_GEL 1
+#define IP_EV_RELANCE 2             /* redemarrage demande */
+#define IP_EV_PNPUTIL 3             /* reponse de pnputil */
+#define IP_EV_PNPUTIL_LONG 4        /* pnputil toujours en cours apres 30 s */
+#define IP_EV_IGNOREE 5             /* redemarrage ignore : le precedent date de moins de 2 minutes */
+#define IP_EV_INTROUVABLE 6         /* Facecam introuvable */
+#define IP_EV_REACTIVATION 7        /* tache de reactivation lancee */
+/* 1 si la relance peut ecrire l'evenement id (jamais IP_EV_GEL). */
+int ip_evenement_permis(unsigned long id);
+
+/* 1 si chemin (chemin final d'un fichier) est directement dans dossier (chemin final du dossier), sans tenir
+   compte de la casse (ASCII) : ni ailleurs, ni dans un sous-dossier. */
+int ip_directement_sous(const wchar_t *dossier, const wchar_t *chemin);
+
+/* Nom d'un dossier de donnees mis de cote : DriverFacecam.ancien-AAAAMMJJ-HHMMSS. 0, ou -1 (out vide). */
+int ip_nom_ancien(wchar_t *out, size_t cap, int an, int mois, int jour, int heure, int minute, int seconde);
+
 /* Textes alloues (a liberer avec free), NULL si un argument est vide ou si la memoire manque. */
 /* XML de la tache « reactivation » : ouverture de session de compte, compte en jeton interactif, droits
    minimaux, IgnoreNew, 1 min au plus, exe /reactiver. compte : DOMAINE\nom ou SID. */

@@ -285,6 +285,42 @@ static void lignes_de_commande(void)
     free(s);
 }
 
+#define D L"\\\\?\\C:\\ProgramData\\DriverFacecam"
+
+static void securite(void)
+{
+    wchar_t nom[64];
+    /* au plus un redemarrage de la Facecam par 2 minutes */
+    CHECK(IP_RELANCE_INTERVALLE_MS == 120000ULL);
+    CHECK(ip_relance_permise(1000000, 0));                         /* jamais relancee */
+    CHECK(!ip_relance_permise(1000000, 1000000));
+    CHECK(!ip_relance_permise(1000000 + 119999, 1000000));
+    CHECK(ip_relance_permise(1000000 + 120000, 1000000));
+    CHECK(ip_relance_permise(1000000, 1000000 + 5000));            /* horloge reculee */
+
+    /* fichier directement dans le dossier attendu (chemins finaux de GetFinalPathNameByHandleW) */
+    CHECK(ip_directement_sous(D, D L"\\pixels.txt"));
+    CHECK(ip_directement_sous(D, L"\\\\?\\c:\\programdata\\driverfacecam\\R\u00e9glages.json"));
+    CHECK(!ip_directement_sous(D, L"\\\\?\\C:\\Windows\\System32\\pixels.txt"));
+    CHECK(!ip_directement_sous(D, D L"\\x\\pixels.txt"));
+    CHECK(!ip_directement_sous(D, L"\\\\?\\C:\\ProgramData\\DriverFacecamX\\pixels.txt"));
+    CHECK(!ip_directement_sous(D, D L"\\"));
+    CHECK(!ip_directement_sous(D, D));
+    CHECK(!ip_directement_sous(L"", L"\\x"));
+    CHECK(!ip_directement_sous(NULL, D L"\\a"));
+
+    /* dossier de donnees mis de cote */
+    CHECK(ip_nom_ancien(nom, 64, 2026, 11, 28, 21, 5, 9) == 0);
+    CHECK(egal(nom, L"DriverFacecam.ancien-20261128-210509"));
+    CHECK(ip_nom_ancien(nom, 20, 2026, 11, 28, 21, 5, 9) == -1 && nom[0] == 0);
+
+    /* evenements de la relance : jamais l'identifiant 1, qui declenche la tache de relance */
+    CHECK(IP_EV_GEL == 1);
+    CHECK(IP_EV_RELANCE != 1 && IP_EV_PNPUTIL != 1 && IP_EV_PNPUTIL_LONG != 1 && IP_EV_IGNOREE != 1
+          && IP_EV_INTROUVABLE != 1 && IP_EV_REACTIVATION != 1);
+    CHECK(ip_evenement_permis(IP_EV_RELANCE) && ip_evenement_permis(IP_EV_REACTIVATION) && !ip_evenement_permis(1));
+}
+
 int main(void)
 {
     ligne_de_commande();
@@ -293,5 +329,6 @@ int main(void)
     fichiers_essai();
     xml_des_taches();
     lignes_de_commande();
+    securite();
     FIN("test_instpur");
 }

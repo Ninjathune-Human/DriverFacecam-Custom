@@ -1,6 +1,7 @@
 /* instpur.c - fonctions pures de l'installeur (sans Windows). */
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 #include "instpur.h"
 
 #define BUILD_MIN 22621UL       /* Windows 11 2022 : API des cameras associees */
@@ -149,6 +150,37 @@ int ip_fichier_essai(const wchar_t *nom)
     for (i = 0; i < sizeof noms / sizeof noms[0]; i++)
         if (ip_meme_chemin(nom, noms[i])) return 1;
     return (finit(nom, L".log") && wcslen(nom) > 4) || (finit(nom, L".bmp") && wcslen(nom) > 4);
+}
+
+int ip_relance_permise(unsigned long long maintenant_ms, unsigned long long derniere_ms)
+{
+    return derniere_ms == 0 || maintenant_ms < derniere_ms || maintenant_ms - derniere_ms >= IP_RELANCE_INTERVALLE_MS;
+}
+
+int ip_evenement_permis(unsigned long id)
+{
+    return id != IP_EV_GEL;
+}
+
+int ip_directement_sous(const wchar_t *dossier, const wchar_t *chemin)
+{
+    size_t n;
+    if (!dossier || !chemin || !dossier[0] || !commence(chemin, dossier)) return 0;
+    n = wcslen(dossier);
+    if (chemin[n] != L'\\' || chemin[n + 1] == 0) return 0;
+    return wcschr(chemin + n + 1, L'\\') == NULL;
+}
+
+int ip_nom_ancien(wchar_t *out, size_t cap, int an, int mois, int jour, int heure, int minute, int seconde)
+{
+    int n;
+    if (!out || cap == 0) return -1;
+    n = swprintf(out, cap, L"DriverFacecam.ancien-%04d%02d%02d-%02d%02d%02d", an, mois, jour, heure, minute, seconde);
+    if (n < 0 || (size_t)n >= cap) {
+        out[0] = 0;
+        return -1;
+    }
+    return 0;
 }
 
 /* --- Textes construits ----------------------------------------------------------------------------------- */

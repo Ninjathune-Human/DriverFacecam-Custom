@@ -35,9 +35,14 @@ int inst_desinstaller(void);
 /* Redeclare « Facecam corrigee » pour l'utilisateur courant. 0 si declaree ou Facecam absente. */
 int inst_reactiver(void);
 
-/* Tache SYSTEM declenchee par un gel : pnputil /restart-device sur la Facecam, puis tache de reactivation.
-   0 si les deux ont reussi. N'affiche rien. */
+/* Tache SYSTEM declenchee par un gel (evenement 1) : au plus un redemarrage par 2 minutes (HKLM\SOFTWARE\
+   DriverFacecam, DerniereRelance), pnputil /restart-device sur la Facecam, puis tache de reactivation. N'ecrit
+   rien dans le dossier de donnees : ses etapes vont au journal Application (evenements 2 et suivants). N'affiche
+   rien. 0 si fait ou ignore, 1 sinon. */
 int inst_relancer(void);
+
+/* 1 si Windows 11 2022 (build 22621) ou plus recent (verifie avant la demande des droits, puis par l'installeur). */
+int inst_windows_ok(void);
 
 /* 1 si l'exe courant est C:\Program Files\DriverFacecam\DriverFacecam.exe. */
 int inst_est_installe(void);
