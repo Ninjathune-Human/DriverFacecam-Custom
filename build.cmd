@@ -1,6 +1,6 @@
 @echo off
-rem build.cmd - compile et lance les tests purs (MSVC).
-rem Code retour non nul a la premiere erreur. Les modules Windows et l'application s'ajoutent aux taches suivantes.
+rem build.cmd - compile et lance les tests (purs, puis modules Windows), puis FacecamVCam.dll (MSVC).
+rem Code retour non nul a la premiere erreur. L'application s'ajoute aux taches suivantes.
 setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
@@ -30,6 +30,38 @@ for /f "usebackq tokens=1*" %%a in ("tests\pure.list") do (
     if errorlevel 1 exit /b 1
     tests\bin\%%a.exe
     if errorlevel 1 exit /b 1
+)
+
+rem Tests des modules Windows (donnees, journal, commandes UVC), dans un dossier temporaire
+set "WIN_SRC=donnees.c journal.c uvc.c reglages.c echange.c json.c"
+cl %CFLAGS% tests\test_win.c %WIN_SRC% /Fe:tests\bin\test_win.exe /Fo:tests\bin\ /link advapi32.lib
+if errorlevel 1 exit /b 1
+tests\bin\test_win.exe
+if errorlevel 1 exit /b 1
+
+rem Module de la camera virtuelle : runtime statique (/MT), C en /O2, colle C++ sans exceptions ni RTTI.
+rem Meme liste de sources C que tools/check-mingw.sh.
+set "CXXFLAGS=/nologo /std:c++17 /EHs-c- /GR- /W4 /WX /utf-8 /I. /DUNICODE /D_UNICODE /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_DEPRECATE"
+set "DLL_C=donnees.c journal.c uvc.c pipeline.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c"
+if exist obj\dll rmdir /s /q obj\dll
+mkdir obj\dll
+cl %CFLAGS% /O2 /MT /c %DLL_C% /Fo:obj\dll\
+if errorlevel 1 exit /b 1
+cl %CXXFLAGS% /O2 /MT /c vcam.cpp /Fo:obj\dll\
+if errorlevel 1 exit /b 1
+cl /nologo /LD /MT obj\dll\*.obj /Fe:FacecamVCam.dll /link /DEF:FacecamVCam.def mfplat.lib mf.lib mfuuid.lib ole32.lib oleaut32.lib advapi32.lib uuid.lib
+if errorlevel 1 exit /b 1
+for %%f in (FacecamVCam.dll) do echo FacecamVCam.dll : %%~zf octets
+
+rem Dependances : seulement des DLL du systeme (aucun runtime Visual C++ a installer)
+dumpbin /nologo /dependents FacecamVCam.dll > obj\dll\dependances.txt
+if errorlevel 1 exit /b 1
+type obj\dll\dependances.txt
+findstr /i /r /c:"^ .*\.dll" obj\dll\dependances.txt | findstr /i /v /c:"KERNEL32.dll" /c:"ADVAPI32.dll" /c:"ole32.dll" /c:"OLEAUT32.dll" /c:"MFPlat.DLL" /c:"MF.dll" > obj\dll\autres.txt
+for %%f in (obj\dll\autres.txt) do if %%~zf gtr 0 (
+    echo FacecamVCam.dll depend de DLL non systeme :
+    type obj\dll\autres.txt
+    exit /b 1
 )
 
 :fin
