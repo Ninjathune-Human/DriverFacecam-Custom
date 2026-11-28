@@ -336,11 +336,24 @@ public:
             m_zoom_note = false;
             m_cmd_recue = false;
             InterlockedExchange(&m_recues, 0);
+            InterlockedExchange(&m_arme, 0);
         }
         if (ancien) ancien->Release();
     }
 
-    // Minuteur unique de 4 s apres un Start interne reussi.
+    // Premiere demande d'image du flux corrige (Stream::RequestSample, hors verrou du flux) : arme le
+    // minuteur de gel. Avant cette demande, une source demarree n'est pas gelee. Un Fin concurrent laisse au
+    // pire un minuteur dont VerifieGel trouve le flux inactif.
+    void Demande() {
+        if (InterlockedCompareExchange(&m_arme, 1, 0) != 0) return;
+        {
+            VerrouSrw v(m_pl);
+            if (!m_actif) return;
+        }
+        ArmeGel();
+    }
+
+    // Minuteur unique de 4 s apres la premiere demande d'image du flux (jamais sous g_io ni m_pl).
     void ArmeGel() {
         HANDLE h = nullptr;
         if (!CreateTimerQueueTimer(&h, nullptr, SurGel, this, DELAI_GEL_MS, 0, WT_EXECUTEONLYONCE)) {
@@ -385,13 +398,13 @@ public:
 
     // Avant l'envoi de l'image a l'application : relecture des fichiers, commande, correction de l'image.
     void Avant(IMFSample* s, const FormatFlux& ff, Passage* ps) {
-        InterlockedIncrement(&m_recues);
         const ULONGLONG t = GetTickCount64();
         bool menage = false;
         unsigned long long mt_r = 0, mt_p = 0;
         {
             VerrouSrw v(m_pl);
             if (!m_actif) return;
+            InterlockedIncrement(&m_recues);    // seulement les images du flux en cours
             ps->valide = true;
             ps->gen = m_gen;
             ps->t = t;
@@ -561,23 +574,34 @@ private:
         commande c;
         c.id = 0;
         c.type = CMD_AUCUNE;
-        if (lire_r) df_lire_reglages(&r);
+        // lecture impossible d'un fichier present (partage refuse...) : date non retenue, nouvel essai 100 ms
+        // plus tard ; un fichier absent ou un JSON invalide donne les valeurs par defaut
+        const bool echec_r = lire_r && df_lire_reglages(&r) != 0;
         if (lire_p) n = df_lire_pixels(d, PX_MAX);
+        const bool echec_p = lire_p && n < 0 && mt_p != 0;
         const int a_cmd = df_prendre_commande(&c);
-        bool note_r = false, perdue = false;
+        bool note_r = false, perdue = false, note_echec_r = false, note_echec_p = false;
         {
             VerrouSrw v(m_pl);
             if (!m_actif || m_gen != gen) {
                 perdue = a_cmd != 0;
             } else {
-                if (lire_r) {
+                if (echec_r) {
+                    note_echec_r = !m_echec_r;
+                    m_echec_r = true;
+                } else if (lire_r) {
+                    m_echec_r = false;
                     m_mt_reglages = mt_r;
                     note_r = !m_rg_lus || !MemesReglages(m_rg, r);
                     m_rg = r;
                     m_rg_lus = true;
                     pl_reglages(m_p, &r, &m_cam);
                 }
-                if (lire_p) {
+                if (echec_p) {
+                    note_echec_p = !m_echec_p;
+                    m_echec_p = true;
+                } else if (lire_p) {
+                    m_echec_p = false;
                     m_mt_pixels = mt_p;
                     pl_defauts(m_p, d, n < 0 ? 0 : n);
                 }
@@ -596,8 +620,10 @@ private:
                 jr_ecrire("module", "réglages rechargés : lissage %d, masquage %s, image non gardée", r.lissage,
                           r.masquage ? "actif" : "coupé");
         }
-        if (lire_p) {
-            if (n < 0) jr_ecrire("module", "pixels.txt absent ou illisible : aucun pixel chaud masqué");
+        if (note_echec_r) jr_ecrire("module", "reglages.json présent mais illisible : nouvel essai toutes les 100 ms");
+        if (note_echec_p) jr_ecrire("module", "pixels.txt présent mais illisible : nouvel essai toutes les 100 ms");
+        if (lire_p && !echec_p) {
+            if (n < 0) jr_ecrire("module", "pixels.txt absent : aucun pixel chaud masqué");
             else jr_ecrire("module", "pixels chauds rechargés : %d points", n);
         }
         if (a_cmd) jr_ecrire("module", "commande reçue : %s (id %lld)%s", NomCommande(c.type), c.id,
@@ -661,10 +687,12 @@ private:
     long long m_ms_n = 0;
     int m_echecs_suite = 0;
     bool m_zoom_note = false, m_cmd_recue = false;
+    bool m_echec_r = false, m_echec_p = false;  // lecture en echec deja notee au journal
     long long m_op_id = 0;              // derniere operation notee au journal
     cmd_type m_op_type = CMD_AUCUNE;
     op_etat m_op_etat = OP_EN_COURS;
     volatile LONG m_recues = 0;         // images arrivees depuis Debut (lu par le minuteur sans verrou)
+    volatile LONG m_arme = 0;           // minuteur de gel arme dans ce flux (premiere demande d'image)
     PVOID volatile m_minuteur = nullptr;
 };
 
@@ -786,7 +814,16 @@ public:
         *psd = m_sd; m_sd->AddRef(); return S_OK;
     }
     STDMETHODIMP RequestSample(IUnknown* token) override {
-        Lock l(m_cs); if (!m_dev) return MF_E_SHUTDOWN; return m_dev->RequestSample(token);
+        Correcteur* c = nullptr;
+        HRESULT hr;
+        {
+            Lock l(m_cs); if (!m_dev) return MF_E_SHUTDOWN;
+            if (m_corrige && m_corr && !m_shutdown) { c = m_corr; c->AddRef(); }
+            hr = m_dev->RequestSample(token);
+        }
+        // premiere demande du flux corrige : minuteur de gel arme, hors du verrou du flux
+        if (c) { if (SUCCEEDED(hr)) c->Demande(); c->Release(); }
+        return hr;
     }
     // IMFMediaStream2
     STDMETHODIMP SetStreamState(MF_STREAM_STATE s) override {
@@ -1031,8 +1068,7 @@ public:
         hr = m_pd ? (inner ? m_dev->Start(inner, tf, pos) : MF_E_INVALIDREQUEST) : m_dev->Start(pd, tf, pos);
         SafeRelease(inner);
         if (SUCCEEDED(hr)) {
-            m_interne_demarre = true;
-            if (corrige) m_corr->ArmeGel();
+            m_interne_demarre = true;                       // minuteur de gel : a la premiere demande d'image
         } else if (corrige) {
             m_corr->Fin("démarrage impossible");
         }

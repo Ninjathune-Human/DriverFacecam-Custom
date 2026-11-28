@@ -23,7 +23,9 @@ void df_dossier(const wchar_t *dir);
 /* Chemin complet de nom dans le dossier de donnees. 0, ou -1 si cap est trop petit. */
 int df_chemin(const wchar_t *nom, wchar_t *out, size_t cap);
 
-/* Toujours 0 (r est rempli) : valeurs par defaut si le fichier est absent ou illisible. -1 si r vaut NULL. */
+/* 0 : r est rempli, avec les valeurs par defaut si le fichier est absent ou si son JSON est invalide.
+   -1 : fichier present mais impossible a lire (partage refuse, erreur d'entree-sortie), r recoit les valeurs
+   par defaut et l'appelant peut reessayer ; ou r vaut NULL. */
 int df_lire_reglages(reglages *r);
 int df_ecrire_reglages(const reglages *r);
 

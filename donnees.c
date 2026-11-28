@@ -58,9 +58,10 @@ long long df_unix_ms(void)
     return t > EPOQUE_UNIX ? (long long)((t - EPOQUE_UNIX) / TICKS_PAR_MS) : 0;
 }
 
-/* Contenu du fichier, termine par un 0 (a liberer avec free), sans BOM UTF-8 ; NULL s'il est absent ou
-   illisible. Ouvert avec tous les partages : un ecrivain peut remplacer le fichier pendant la lecture. */
-static char *lire(const wchar_t *nom, size_t *len)
+/* Contenu du fichier, termine par un 0 (a liberer avec free), sans BOM UTF-8 ; NULL s'il est absent (*absent
+   vaut alors 1) ou impossible a lire (partage refuse, erreur de lecture, memoire). Ouvert avec tous les
+   partages : un ecrivain peut remplacer le fichier pendant la lecture. */
+static char *lire(const wchar_t *nom, size_t *len, int *absent)
 {
     wchar_t p[MAX_PATH];
     HANDLE h;
@@ -68,10 +69,15 @@ static char *lire(const wchar_t *nom, size_t *len)
     size_t n, total = 0;
     char *buf;
     *len = 0;
+    *absent = 0;
     if (df_chemin(nom, p, MAX_PATH) != 0) return NULL;
     h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
                     FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return NULL;
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD e = GetLastError();
+        *absent = e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
+        return NULL;
+    }
     if (!GetFileSizeEx(h, &t) || t.QuadPart < 0) {
         CloseHandle(h);
         return NULL;
@@ -84,7 +90,12 @@ static char *lire(const wchar_t *nom, size_t *len)
     }
     while (total < n) {
         DWORD lu = 0;
-        if (!ReadFile(h, buf + total, (DWORD)(n - total), &lu, NULL) || lu == 0) break;
+        if (!ReadFile(h, buf + total, (DWORD)(n - total), &lu, NULL)) {
+            CloseHandle(h);
+            free(buf);
+            return NULL;
+        }
+        if (lu == 0) break;             /* fichier raccourci pendant la lecture */
         total += lu;
     }
     CloseHandle(h);
@@ -148,11 +159,12 @@ int df_lire_reglages(reglages *r)
 {
     size_t n;
     char *s;
+    int absent;
     if (!r) return -1;
-    s = lire(L"reglages.json", &n);
+    s = lire(L"reglages.json", &n, &absent);
     if (!s) {
         rg_defauts(r);
-        return 0;
+        return absent ? 0 : -1;
     }
     rg_parse(s, n, r);              /* illisible : r recoit les valeurs par defaut */
     free(s);
@@ -170,8 +182,9 @@ int df_lire_pixels(defect *d, int max)
     size_t n;
     char *s;
     int k;
+    int absent;
     if (!d || max < 0) return -1;
-    s = lire(L"pixels.txt", &n);
+    s = lire(L"pixels.txt", &n, &absent);
     if (!s) return -1;
     k = px_parse(s, n, d, max);
     free(s);
@@ -213,7 +226,7 @@ int df_prendre_commande(commande *c)
     FILETIME ft;
     size_t n;
     char *s;
-    int ok;
+    int ok, absent;
     if (!c) return 0;
     c->id = 0;
     c->type = CMD_AUCUNE;
@@ -229,7 +242,7 @@ int df_prendre_commande(commande *c)
     date = ft64(&a.ftLastWriteTime);
     GetSystemTimeAsFileTime(&ft);
     maintenant = ft64(&ft);
-    s = lire(L"commande.json.pris", &n);
+    s = lire(L"commande.json.pris", &n, &absent);
     DeleteFileW(pris);
     if (!s) return 0;
     /* vieille commande (ancienne session) ou date incoherente : supprimee sans etre rendue */
@@ -248,9 +261,9 @@ int df_lire_etat(etat *e)
 {
     size_t n;
     char *s;
-    int rc;
+    int rc, absent;
     if (!e) return -1;
-    s = lire(L"etat.json", &n);
+    s = lire(L"etat.json", &n, &absent);
     if (!s) {
         memset(e, 0, sizeof *e);
         return -1;

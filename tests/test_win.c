@@ -82,6 +82,14 @@ static char *lire_brut(const wchar_t *nom)
     return s;
 }
 
+/* Ouvre le fichier sans aucun partage : toute autre ouverture echoue (partage refuse). */
+static HANDLE verrouille(const wchar_t *nom)
+{
+    wchar_t p[MAX_PATH];
+    chemin(nom, p);
+    return CreateFileW(p, GENERIC_READ, 0, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+
 /* Recule la date de derniere ecriture du fichier de ms millisecondes. */
 static int vieillir(const wchar_t *nom, int ms)
 {
@@ -156,6 +164,17 @@ static void test_reglages(void)
     memset(&r2, 0x55, sizeof r2);
     CHECK(df_ecrire_reglages(&r1) == 0 && df_lire_reglages(&r2) == 0 && memes_reglages(&r1, &r2));
     CHECK(!existe(L"reglages.json.tmp"));
+
+    /* present mais impossible a lire (partage refuse) : -1 et valeurs par defaut, a reessayer */
+    {
+        HANDLE h = verrouille(L"reglages.json");
+        CHECK(h != INVALID_HANDLE_VALUE);
+        memset(&r2, 0x55, sizeof r2);
+        CHECK(df_lire_reglages(&r2) == -1 && r2.lissage == 60 && r2.image_gardee == 0 && r2.masquage == 1);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        memset(&r2, 0x55, sizeof r2);
+        CHECK(df_lire_reglages(&r2) == 0 && memes_reglages(&r1, &r2));
+    }
 }
 
 static void test_mtime(void)
@@ -187,6 +206,17 @@ static void test_pixels(void)
           && e[0].x == 5 && e[0].y == 6 && e[0].r == 2);
     CHECK(df_ecrire_pixels(d, 0) == 0 && df_lire_pixels(e, 8) == 0);
     CHECK(!existe(L"pixels.txt.tmp"));
+
+    /* present mais impossible a lire : -1 avec une date non nulle (le module reessaie), puis lu */
+    {
+        HANDLE h;
+        CHECK(df_ecrire_pixels(d, 3) == 0);
+        h = verrouille(L"pixels.txt");
+        CHECK(h != INVALID_HANDLE_VALUE);
+        CHECK(df_lire_pixels(e, 8) == -1 && df_mtime(L"pixels.txt") != 0);
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        CHECK(df_lire_pixels(e, 8) == 3);
+    }
 }
 
 static void test_commande(void)
