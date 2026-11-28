@@ -5,6 +5,7 @@
 //   FacecamVCamSetup snap2                     2 images (avec / sans masquage) en une seule session
 //   FacecamVCamSetup cycles <facecam|virtuelle> <n>   n demarrages/arrets pour detecter les gels
 //   FacecamVCamSetup verif                     verifications guidees (administrateur, journal verif.log)
+//   FacecamVCamSetup verif3                    rebranchement, luminosite en flux, reproduction du gel (administrateur)
 //   FacecamVCamSetup relance                   gel provoque puis redemarrage logiciel (administrateur)
 // Si plus aucune image n'arrive pendant 6 s, l'outil s'arrete avec le code 3 (camera gelee),
 // sauf en modes relance et verif : le gel est note et le test continue (verif : redemarrage logiciel
@@ -1441,6 +1442,201 @@ static int Verif() {
     return 0;
 }
 
+// ===================================================================================
+// FacecamVCam-Verif3 : rebranchement sans redeclaration, luminosite pendant un flux,
+// reproduction du gel par les requetes inhabituelles du tour 1. Journal verif.log.
+// ===================================================================================
+
+// Requetes de secours du tour 1, reprises telles quelles du commit ab8c5b3 (ksalt.h) pour ce mode seul.
+typedef void (*KsLogFn)(const wchar_t* fmt, ...);
+
+// VIDEOPROCAMP et CAMERACONTROL ont la meme disposition : les types CAMERACONTROL servent aux deux.
+// Rend S_OK et *value si une des dispositions a reussi, sinon le HRESULT du dernier essai.
+static HRESULT KsGetAlternatives(IKsControl* ks, const GUID& set, ULONG id, LONG* value, KsLogFn log, const wchar_t* who) {
+    HRESULT hr, last = E_FAIL; bool got = false;
+    ULONG ret;
+    {   // 1. propriete nue (KSPROPERTY), donnees = structure complete
+        KSPROPERTY prop{}; prop.Set = set; prop.Id = id; prop.Flags = KSPROPERTY_TYPE_GET;
+        KSPROPERTY_CAMERACONTROL_S data{}; ret = 0;
+        hr = ks->KsProperty(&prop, sizeof prop, &data, sizeof data, &ret);
+        log(L"%ls : GET secours 1 (propriete nue) : propriete %u o, donnees %u o, hr=0x%08lx, rendus %lu o, valeur %ld", who,
+            (unsigned)sizeof prop, (unsigned)sizeof data, (unsigned long)hr, (unsigned long)ret, (long)data.Value);
+        if (SUCCEEDED(hr) && !got) { got = true; *value = data.Value; }
+        last = hr;
+    }
+    {   // 2. structure complete, donnees = valeur seule (LONG)
+        KSPROPERTY_CAMERACONTROL_S prop{}; prop.Property.Set = set; prop.Property.Id = id; prop.Property.Flags = KSPROPERTY_TYPE_GET;
+        LONG data = 0; ret = 0;
+        hr = ks->KsProperty(&prop.Property, sizeof prop, &data, sizeof data, &ret);
+        log(L"%ls : GET secours 2 (valeur seule) : propriete %u o, donnees %u o, hr=0x%08lx, rendus %lu o, valeur %ld", who,
+            (unsigned)sizeof prop, (unsigned)sizeof data, (unsigned long)hr, (unsigned long)ret, (long)data);
+        if (SUCCEEDED(hr) && !got) { got = true; *value = data; }
+        last = hr;
+    }
+    {   // 3. noeud 0 (KSP_NODE, KSPROPERTY_TYPE_TOPOLOGY), propriete et donnees = structure complete
+        KSPROPERTY_CAMERACONTROL_NODE_S p{};
+        p.NodeProperty.Property.Set = set; p.NodeProperty.Property.Id = id;
+        p.NodeProperty.Property.Flags = KSPROPERTY_TYPE_GET | KSPROPERTY_TYPE_TOPOLOGY; p.NodeProperty.NodeId = 0;
+        ret = 0;
+        hr = ks->KsProperty(&p.NodeProperty.Property, sizeof p, &p, sizeof p, &ret);
+        log(L"%ls : GET secours 3 (noeud 0) : propriete %u o, donnees %u o, hr=0x%08lx, rendus %lu o, valeur %ld", who,
+            (unsigned)sizeof p, (unsigned)sizeof p, (unsigned long)hr, (unsigned long)ret, (long)p.Value);
+        if (SUCCEEDED(hr) && !got) { got = true; *value = p.Value; }
+        last = hr;
+    }
+    return got ? S_OK : last;
+}
+
+static const wchar_t* AnswerText(wchar_t a) { return a == L'o' ? L"oui" : a == L'n' ? L"non" : L"ni o ni n"; }
+
+// Requetes sur les cinq commandes de la vraie Facecam : un GET normal chacune, puis (arg non nul)
+// les trois dispositions de secours. La Facecam est liberee a la fin.
+static DWORD WINAPI Verif3Requests(LPVOID arg) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool alt = arg != nullptr;
+    DWORD rc = 0;
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"  ECHEC : Facecam (VID 0FD9, PID 0078) introuvable."); rc = 1; }
+    else {
+        Watch(true, alt ? L"requetes inhabituelles" : L"requetes normales");
+        {
+            Reader r;
+            HRESULT hr = r.Open(link, false);
+            IKsControl* ks = nullptr;
+            if (SUCCEEDED(hr)) hr = r.src->QueryInterface(IID_IKsControl_, (void**)&ks);
+            if (FAILED(hr)) { Out(L"  ECHEC ouverture de la Facecam : 0x%08lx", (unsigned long)hr); rc = 3; }
+            else {
+                for (int i = 0; i < kNumCtls && Mine(); ++i) {
+                    const Ctl& c = kCtls[i];
+                    CtlProp pr; ULONG ret = 0;
+                    HRESULT hg = GetCtl(ks, c, pr, ret);
+                    Alive();
+                    LogOnly(L"  --- %ls ---", c.name);
+                    LogGet(L"GET normal", hg, pr, ret);
+                    wchar_t sec[80] = {};
+                    if (alt) {
+                        LONG v = 0;
+                        HRESULT ha = KsGetAlternatives(ks, *c.set, c.id, &v, LogOnly, c.name);
+                        Alive();
+                        _snwprintf(sec, 79, L" ; dispositions de secours : %ls (0x%08lx)", SUCCEEDED(ha) ? L"au moins une reussie" : L"toutes en echec",
+                                   (unsigned long)ha);
+                        sec[79] = 0;
+                    }
+                    Out(L"  %ls : GET normal 0x%08lx%ls", c.name, (unsigned long)hg, sec);
+                }
+                ks->Release();
+            }
+        }                                                   // Facecam liberee
+        Watch(false);
+    }
+    CoUninitialize();
+    return rc;
+}
+
+// Demarrage d'un flux sur la vraie Facecam, comme l'etape 2 de Verif : 30 images, sans changer le zoom.
+static DWORD WINAPI Verif3Stream(LPVOID) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    DWORD rc = 0;
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"  ECHEC : Facecam (VID 0FD9, PID 0078) introuvable."); rc = 1; }
+    else {
+        Watch(true, L"demarrage du flux (30 images)");
+        ULONGLONG t0 = GetTickCount64();
+        {
+            Reader r;
+            HRESULT hr = r.Open(link, true);
+            if (SUCCEEDED(hr)) hr = r.Read(30, nullptr);
+            if (SUCCEEDED(hr)) Out(L"  30 images lues en %.1f s", (GetTickCount64() - t0) / 1000.0);
+            else { Out(L"  ECHEC du flux : 0x%08lx", (unsigned long)hr); rc = 3; }
+        }
+        Watch(false);
+    }
+    CoUninitialize();
+    return rc;
+}
+
+// Execution surveillee d'une phase ; gel : GEL REEL et redemarrage logiciel (RecoverFreeze).
+// Rend 0 sans gel, 1 si la Facecam a ete debloquee, 2 si elle reste gelee.
+static int Verif3Phase(const wchar_t* label, LPTHREAD_START_ROUTINE fn, LPVOID arg, int* rc) {
+    bool frozen = false;
+    *rc = RunWatched(fn, &frozen, arg);
+    if (!frozen) return 0;
+    Out(L"  GEL REEL pendant : %ls", label);
+    return RecoverFreeze() ? 1 : 2;
+}
+
+// Requetes (inhabituelles ou normales), Facecam liberee, 5 s, puis flux surveille. Rend un resume.
+static std::wstring FreezeTrial(bool alt) {
+    const wchar_t* kind = alt ? L"requetes inhabituelles" : L"requetes normales";
+    Out(L"  %ls : GET normal%ls sur les 5 commandes", kind, alt ? L" puis 3 dispositions de secours" : L" seulement");
+    int rc = 0;
+    int g = Verif3Phase(kind, Verif3Requests, alt ? (LPVOID)1 : nullptr, &rc);
+    std::wstring res;
+    if (g != 0) res = L"gel pendant les requetes";
+    else {
+        Out(L"  Facecam liberee, attente de 5 s, puis flux surveille");
+        Sleep(5000);
+        g = Verif3Phase(L"demarrage du flux apres les requetes", Verif3Stream, nullptr, &rc);
+        if (g != 0) res = L"GEL au demarrage du flux";
+        else if (rc == 0) { res = L"pas de gel"; Out(L"  pas de gel apres les %ls", kind); }
+        else { res = L"pas de gel, mais flux en echec"; Out(L"  pas de gel apres les %ls, mais le flux a echoue (code %d)", kind, rc); }
+    }
+    if (g == 1) res += L", Facecam debloquee par redemarrage logiciel";
+    if (g == 2) {
+        res += L", Facecam toujours gelee apres redemarrage logiciel";
+        Out(L"  La Facecam reste gelee.");
+        WaitEnter(L"Debranche la Facecam, attends 5 s, rebranche-la, puis appuie sur Entree.");
+        for (int i = 0; i < 10 && FindLink(L"facecam").empty(); ++i) Sleep(1000);
+    }
+    return res;
+}
+
+static int Verif3() {
+    Out(L"=== FacecamVCam-Verif3 : rebranchement, luminosite pendant un flux, reproduction du gel ===");
+
+    Out(L"\r\n1/3 Rebranchement sans redeclaration");
+    WaitEnter(L"Ferme toute application qui utilise la camera, debranche la Facecam, attends 5 s, rebranche-la, puis appuie sur Entree.");
+    ULONGLONG t0 = GetTickCount64();
+    std::wstring link;
+    while ((link = FindLink(L"facecam")).empty() && GetTickCount64() - t0 < 10000) Sleep(500);
+    if (link.empty()) Out(L"  Facecam introuvable 10 s apres l'invite");
+    else Out(L"  Facecam presente apres %.1f s : %ls", (GetTickCount64() - t0) / 1000.0, link.c_str());
+    Out(L"  la camera virtuelle n'est pas redeclaree (Install n'est pas appele)");
+    wchar_t a = Ask(L"Ouvre l'application Camera de Windows et choisis Facecam corrigee. Attends 10 s. L'image s'affiche-t-elle ? (o/n)");
+    Out(L"  reponse sans redeclaration : %ls", AnswerText(a));
+    if (a != L'o') {
+        Out(L"  pas d'image sans redeclaration : Facecam corrigee est redeclaree");
+        int rc = Install();
+        Out(L"  redeclaration : %ls (code %d)", rc == 0 ? L"OK" : L"ECHEC", rc);
+        a = Ask(L"Ferme puis rouvre l'application Camera sur Facecam corrigee. L'image s'affiche-t-elle maintenant ? (o/n)");
+        Out(L"  reponse apres redeclaration : %ls", AnswerText(a));
+    }
+
+    Out(L"\r\n2/3 Luminosite pendant un flux");
+    WaitEnter(L"Laisse l'application Camera ouverte sur Facecam corrigee. Quand l'image s'affiche, appuie sur Entree.");
+    LogOnly(L"  le module note dans vcam.log la commande lue, le SET de la luminosite et sa relecture");
+    if (WriteCommand(220, L"")) {
+        Sleep(4000);
+        WriteCommand(128, L" (valeur d'origine : defaut mesure au tour 2, la vraie Facecam n'est pas lisible pendant le flux)");
+        Sleep(2000);
+    }
+    a = Ask(L"L'image est-elle devenue nettement plus claire pendant 4 secondes, puis revenue ? (o/n)");
+    Out(L"  reponse : %ls", AnswerText(a));
+
+    Out(L"\r\n3/3 Reproduction du gel");
+    WaitEnter(L"Ferme l'application Camera, puis appuie sur Entree.");
+    Sleep(3000);
+    std::wstring withAlt = FreezeTrial(true);
+    Out(L"  attente de 3 s avant la comparaison");
+    Sleep(3000);
+    std::wstring normal = FreezeTrial(false);
+    Out(L"\r\nBilan du gel :");
+    Out(L"  avec les requetes inhabituelles : %ls", withAlt.c_str());
+    Out(L"  avec les requetes normales : %ls", normal.c_str());
+    Out(L"\r\nVerifications terminees.");
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::wstring cmd = argc > 1 ? Lower(argv[1]) : L"";
     // Le meme programme sert aux deux : son nom de fichier choisit l'action au double-clic.
@@ -1448,20 +1644,21 @@ int wmain(int argc, wchar_t** argv) {
     if (cmd.empty() && Lower(SelfPath()).find(L"-activer") != std::wstring::npos) cmd = L"install";
     if (cmd.empty() && Lower(SelfPath()).find(L"-mesure") != std::wstring::npos) cmd = L"mesure";
     if (cmd.empty() && Lower(SelfPath()).find(L"-relance") != std::wstring::npos) cmd = L"relance";
+    if (cmd.empty() && Lower(SelfPath()).find(L"-verif3") != std::wstring::npos) cmd = L"verif3";   // avant -verif, qu'il contient
     if (cmd.empty() && Lower(SelfPath()).find(L"-verif") != std::wstring::npos) cmd = L"verif";
     bool testMode = cmd.empty() && Lower(SelfPath()).find(L"-test") != std::wstring::npos;
     if (testMode) cmd = L"test";
     g_interactive = cmd.empty() || cmd == L"installer" || cmd == L"desinstaller" || cmd == L"test" || cmd == L"mesure" ||
-                    cmd == L"relance" || cmd == L"verif";
-    if (cmd == L"relance" || cmd == L"verif") g_logName = L"verif";
-    g_continueOnFreeze = cmd == L"relance" || cmd == L"verif";
+                    cmd == L"relance" || cmd == L"verif" || cmd == L"verif3";
+    if (cmd == L"relance" || cmd == L"verif" || cmd == L"verif3") g_logName = L"verif";
+    g_continueOnFreeze = cmd == L"relance" || cmd == L"verif" || cmd == L"verif3";
     // Double-clic, nom sans mode reconnu (FacecamVCam-Installer5.exe...) : installation complete
     // en administrateur, puis diagnostic.
     if ((cmd.empty() || cmd == L"desinstaller") && !IsElevated())
         return RelaunchElevated(cmd.empty() ? L"installer" : L"desinstaller");
     // Relance : source d'evenements dans HKLM et pnputil demandent les droits administrateur.
     // Verif : le journal Kernel-PnP/Configuration peut etre refuse a un simple utilisateur.
-    if ((cmd == L"relance" || cmd == L"verif") && !IsElevated()) return RelaunchElevated(cmd.c_str());
+    if ((cmd == L"relance" || cmd == L"verif" || cmd == L"verif3") && !IsElevated()) return RelaunchElevated(cmd.c_str());
     CreateDirectoryW(kDataDir, nullptr);
     g_freezeEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_tls = TlsAlloc();
@@ -1500,7 +1697,8 @@ int wmain(int argc, wchar_t** argv) {
     else if (cmd == L"cycles" && argc > 3) rc = Cycles(Lower(argv[2]), _wtoi(argv[3]));
     else if (cmd == L"relance") { rc = Relance(); WaitEnter(L"\r\nAppuie sur Entree pour fermer."); }
     else if (cmd == L"verif") { rc = Verif(); WaitEnter(L"\r\nAppuie sur Entree pour fermer."); }
-    else Out(L"usage : FacecamVCamSetup [installer | desinstaller | diagnostic | list | snap2 | cycles <facecam|virtuelle> <n> | verif | relance]");
+    else if (cmd == L"verif3") { rc = Verif3(); WaitEnter(L"\r\nAppuie sur Entree pour fermer."); }
+    else Out(L"usage : FacecamVCamSetup [installer | desinstaller | diagnostic | list | snap2 | cycles <facecam|virtuelle> <n> | verif | verif3 | relance]");
     if (g_abandoned) ExitProcess((UINT)rc);                // un fil reste bloque sur la camera gelee : pas de MFShutdown
     MFShutdown();
     CoUninitialize();

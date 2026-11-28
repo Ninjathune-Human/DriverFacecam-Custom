@@ -11,4 +11,4 @@ $CXX $FLAGS -municode -o build/FacecamVCamSetup.exe src/setup.cpp $LIBS -lwevtap
 # Livraison : la DLL et l'outil sous les noms qui choisissent son mode au double-clic.
 mkdir -p livraison
 cp build/FacecamVCam.dll livraison/
-for mode in Installer5 Relance Verif; do cp build/FacecamVCamSetup.exe "livraison/FacecamVCam-$mode.exe"; done
+for mode in Installer5 Relance Verif Verif3; do cp build/FacecamVCamSetup.exe "livraison/FacecamVCam-$mode.exe"; done
