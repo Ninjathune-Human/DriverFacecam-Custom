@@ -452,7 +452,8 @@ static int eleve(void)
 }
 
 /* 1 si PendingFileRenameOperations inscrit la suppression au redemarrage de nt (\??\...). Les entrees qui
-   contiennent motif sont copiees dans vues (UTF-8). */
+   contiennent motif sont copiees dans vues (UTF-8). Une source peut porter un prefixe avant \??\ (« *2 » vu en
+   CI) : comparee a partir de \??\. */
 static int suppression_inscrite(const wchar_t *nt, const wchar_t *motif, char *vues, size_t cap)
 {
     const wchar_t *const cle = L"SYSTEM\\CurrentControlSet\\Control\\Session Manager";
@@ -476,7 +477,8 @@ static int suppression_inscrite(const wchar_t *nt, const wchar_t *motif, char *v
         p += wcslen(p) + 1;
         dest = p < fin ? p : L"";
         if (p < fin) p += wcslen(p) + 1;
-        if (_wcsicmp(source, nt) == 0 && dest[0] == 0) trouve = 1;
+        if (wcsstr(source, L"\\??\\") && _wcsicmp(wcsstr(source, L"\\??\\"), nt) == 0 && dest[0] == 0)
+            trouve = 1;
         if (wcsstr(source, motif) && strlen(vues) + 4 < cap) {
             char a[1024];
             if (vues[0]) strcat(vues, " | ");
@@ -618,92 +620,6 @@ static void test_mettre_de_cote(void)
     RemoveDirectoryW(cible);
 }
 
-/* OBSERVATION (run rouge seulement) : quatre facons de renommer une DLL chargee de A, garde de A tenue, dossier
-   courant B ; puis les facons 2 et 3 sans garde. */
-typedef void (*fn_generique)(void);
-typedef LONG (NTAPI *fn_nt_set)(HANDLE h, void *io, void *info, ULONG n, int classe);
-
-static DWORD essai_renommage(int facon, HANDLE h, HANDLE racine, const wchar_t *final_a, const wchar_t *nom)
-{
-    wchar_t plein[2 * MAX_PATH];
-    const wchar_t *texte = nom;
-    size_t n, taille;
-    FILE_RENAME_INFO *r;
-    DWORD e = 0;
-    if (facon == 3) {
-        swprintf(plein, 2 * MAX_PATH, L"%ls\\%ls", final_a, nom);
-        texte = plein;
-    }
-    n = wcslen(texte);
-    taille = sizeof(FILE_RENAME_INFO) + n * sizeof(wchar_t);
-    r = (FILE_RENAME_INFO *)calloc(1, taille);
-    if (!r) return ERROR_NOT_ENOUGH_MEMORY;
-    r->FileNameLength = (DWORD)(n * sizeof(wchar_t));
-    memcpy(r->FileName, texte, n * sizeof(wchar_t));
-    if (facon == 2) r->RootDirectory = racine;
-    if (facon == 4) {
-        ULONG_PTR io[2] = {0, 0};
-        HMODULE nt = GetModuleHandleW(L"ntdll.dll");
-        const fn_nt_set f = nt ? (fn_nt_set)(fn_generique)GetProcAddress(nt, "NtSetInformationFile") : NULL;
-        const LONG st = f ? f(h, io, r, (ULONG)taille, 10) : -1;
-        e = st < 0 ? (DWORD)st : 0;
-    } else if (!SetFileInformationByHandle(h, FileRenameInfo, r, (DWORD)taille)) e = GetLastError();
-    free(r);
-    return e;
-}
-
-static void observer_facons(void)
-{
-    static const char *const textes[7] = {"", "SetFileInformationByHandle nom nu", "SetFileInformationByHandle "
-        "RootDirectory=garde nom nu", "SetFileInformationByHandle chemin final complet", "NtSetInformationFile nom nu",
-        "sans garde : RootDirectory=poignée de A nom nu", "sans garde : chemin final complet"};
-    wchar_t sys[MAX_PATH], final_a[MAX_PATH + 64], src[MAX_PATH], nom[64];
-    char vu[2048], a[64];
-    HMODULE m[7] = {0};
-    HANDLE garde, racine;
-    int k;
-    vu[0] = 0;
-    GetSystemDirectoryW(sys, MAX_PATH);
-    wcscat(sys, L"\\version.dll");
-    garde = pg_garder_dossier(ren_a, 0);
-    CHECK(garde != INVALID_HANDLE_VALUE && pg_chemin_final(garde, final_a, MAX_PATH + 64) == 0);
-    for (k = 1; k <= 6; k++) {
-        HANDLE h;
-        DWORD e = ERROR_INVALID_HANDLE;
-        swprintf(src, MAX_PATH, L"%ls\\e%d.dll", ren_a, k);
-        swprintf(nom, 64, L"e%d.dll.renomme", k);
-        CopyFileW(sys, src, TRUE);
-        m[k] = LoadLibraryW(src);
-        if (k == 5) {
-            pg_lacher_dossier(garde);
-            garde = INVALID_HANDLE_VALUE;
-        }
-        racine = k == 5 ? CreateFileW(ren_a, FILE_LIST_DIRECTORY | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE
-                                      | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL)
-                        : garde;
-        h = CreateFileW(src, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                        FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-        if (h != INVALID_HANDLE_VALUE) {
-            e = essai_renommage(k == 5 ? 2 : k == 6 ? 3 : k, h, racine, final_a, nom);
-            CloseHandle(h);
-        }
-        if (k == 5 && racine != INVALID_HANDLE_VALUE) CloseHandle(racine);
-        if (e) snprintf(a, sizeof a, "erreur %lu (0x%08lx)", (unsigned long)e, (unsigned long)e);
-        snprintf(vu + strlen(vu), sizeof vu - strlen(vu), "%s%d %s : %s", k > 1 ? " ; " : "", k, textes[k],
-                 e ? a : lieu(nom));
-    }
-    pg_lacher_dossier(garde);
-    annoter(0, "façons de renommer une DLL chargée de A, dossier courant B (1 à 4 garde de A tenue) : %s", vu);
-    for (k = 1; k <= 6; k++) {
-        if (m[k]) FreeLibrary(m[k]);
-        swprintf(src, MAX_PATH, L"e%d.dll", k);
-        retirer(src);
-        swprintf(nom, 64, L"e%d.dll.renomme", k);
-        retirer(nom);
-    }
-}
-
 static void test_renommer(void)
 {
     wchar_t tmp[MAX_PATH], courant[MAX_PATH], reste[MAX_PATH], motif[64];
@@ -718,7 +634,6 @@ static void test_renommer(void)
     CHECK(SetCurrentDirectoryW(ren_b));
     test_renommer_dll(motif);
     test_mettre_de_cote();
-    observer_facons();
     if (compter(ren_b, NULL, reste, MAX_PATH) != 0)
         annoter(1, "le dossier courant B n'est pas resté vide (%s)", u8(reste, a, sizeof a));
     if (courant[0]) SetCurrentDirectoryW(courant);

@@ -33,13 +33,17 @@ int pg_chemin_final(HANDLE h, wchar_t *out, DWORD cap);
    (systeme de fichiers sans FileDispositionInfoEx), suppression classique. */
 BOOL pg_disposer(HANDLE h);
 
-/* Renomme le fichier ou le dossier de la poignee (ouverte avec DELETE) dans son propre dossier : nom simple. */
+/* Renomme le fichier ou le dossier de la poignee (ouverte avec DELETE) dans son propre dossier, quel que soit le
+   dossier courant du processus et sans suivre de lien : nom simple (ni dossier ni flux), renommage simple du noyau
+   (aucun chemin resolu, aucun dossier cible ouvert : marche aussi pendant la garde du dossier). Un nom deja pris
+   n'est pas remplace. FALSE si refuse (GetLastError). */
 BOOL pg_renommer(HANDLE h, const wchar_t *nom);
 
 /* Supprime nom, fichier du dossier garde dont le chemin final est final_dossier : ouvert sans suivre de lien,
    verifie directement dans ce dossier, supprime par sa poignee. report (Program Files seulement) : un fichier
-   utilise (exe en cours, DLL chargee) est renomme a cote en « .supprime » puis supprime au prochain redemarrage ;
-   son nom est libre aussitot, une reinstallation avant le redemarrage n'est pas effacee. 0 supprime ou absent,
+   utilise (exe en cours, DLL chargee) est renomme a cote en « .supprime » (pg_renommer) puis supprime au prochain
+   redemarrage, inscrit pour son chemin final verifie ; son nom est libre aussitot, une reinstallation avant le
+   redemarrage n'est pas effacee. 0 supprime ou absent,
    1 au redemarrage, 2 laisse (utilise), -1 refuse ou echec. */
 int pg_supprimer_dans(const wchar_t *dossier, const wchar_t *final_dossier, const wchar_t *nom, int report);
 

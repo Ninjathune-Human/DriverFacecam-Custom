@@ -66,18 +66,62 @@ BOOL pg_disposer(HANDLE h)
     return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof d);
 }
 
+/* Renommage simple du noyau : NtSetInformationFile(FileRenameInformation) avec un nom nu et sans dossier racine
+   renomme dans le dossier de l'objet, sans resoudre de chemin ni ouvrir de dossier cible. SetFileInformationByHandle
+   ne convient pas (essai CI, run 46201753947) : un nom nu y est resolu dans le dossier courant du processus (le
+   fichier quitte son dossier), un dossier racine y est refuse (erreur 87), et un chemin complet fait ouvrir le
+   dossier cible en ecriture, ce que la garde refuse (erreur 32). ntdll par GetProcAddress, comme RtlGetVersion. */
+#define INFO_RENOMMAGE 10               /* FileRenameInformation */
+typedef struct {
+    ULONG remplacer;                    /* ReplaceIfExists (BOOLEAN) : 0, un nom pris n'est jamais remplace */
+    HANDLE racine;                      /* RootDirectory : NULL, renommage simple */
+    ULONG octets;                       /* FileNameLength */
+    WCHAR nom[1];
+} renommage_nt;
+typedef struct {
+    union {
+        LONG etat;
+        void *p;
+    } u;
+    ULONG_PTR info;
+} bloc_es;                              /* IO_STATUS_BLOCK */
+typedef void (*fn_generique)(void);
+typedef LONG (NTAPI *fn_set_info)(HANDLE h, bloc_es *io, void *info, ULONG n, int classe);
+typedef ULONG (NTAPI *fn_dos)(LONG etat);
+
 BOOL pg_renommer(HANDLE h, const wchar_t *nom)
 {
+    const HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    const fn_set_info f = nt ? (fn_set_info)(fn_generique)GetProcAddress(nt, "NtSetInformationFile") : NULL;
+    const fn_dos d = nt ? (fn_dos)(fn_generique)GetProcAddress(nt, "RtlNtStatusToDosError") : NULL;
     const size_t n = wcslen(nom);
-    const size_t taille = sizeof(FILE_RENAME_INFO) + n * sizeof(wchar_t);
-    FILE_RENAME_INFO *r = (FILE_RENAME_INFO *)calloc(1, taille);
-    BOOL ok;
-    if (!r) return FALSE;
-    r->FileNameLength = (DWORD)(n * sizeof(wchar_t));
-    memcpy(r->FileName, nom, n * sizeof(wchar_t));
-    ok = SetFileInformationByHandle(h, FileRenameInfo, r, (DWORD)taille);
+    const size_t taille = sizeof(renommage_nt) + n * sizeof(wchar_t);
+    renommage_nt *r;
+    bloc_es io;
+    LONG etat;
+    if (!f || !d) {
+        SetLastError(ERROR_PROC_NOT_FOUND);
+        return FALSE;
+    }
+    if (n == 0 || n > 255 || wcspbrk(nom, L"\\/:")) {      /* nom simple : ni dossier, ni flux */
+        SetLastError(ERROR_INVALID_NAME);
+        return FALSE;
+    }
+    r = (renommage_nt *)calloc(1, taille);
+    if (!r) {
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return FALSE;
+    }
+    r->octets = (ULONG)(n * sizeof(wchar_t));
+    memcpy(r->nom, nom, n * sizeof(wchar_t));
+    memset(&io, 0, sizeof io);
+    etat = f(h, &io, r, (ULONG)taille, INFO_RENOMMAGE);
     free(r);
-    return ok;
+    if (etat < 0) {
+        SetLastError(d(etat));
+        return FALSE;
+    }
+    return TRUE;
 }
 
 int pg_supprimer_dans(const wchar_t *dossier, const wchar_t *final_dossier, const wchar_t *nom, int report)
@@ -102,12 +146,14 @@ int pg_supprimer_dans(const wchar_t *dossier, const wchar_t *final_dossier, cons
         CloseHandle(h);
         return -1;
     }
+    /* report : suppression au redemarrage inscrite pour le chemin final du fichier renomme, verifie encore
+       directement dans le dossier */
     if (pg_disposer(h)) rc = 0;
     else if (!report) rc = 2;
     else if (swprintf(autre, CHEMIN_MAX, L"%ls.%lu-%u.supprime", nom, (unsigned long)GetCurrentProcessId(),
                       ++compteur) > 0
-             && pg_renommer(h, autre) && swprintf(chemin, CHEMIN_MAX, L"%ls\\%ls", dossier, autre) > 0
-             && MoveFileExW(chemin, NULL, MOVEFILE_DELAY_UNTIL_REBOOT))
+             && pg_renommer(h, autre) && pg_chemin_final(h, final, CHEMIN_MAX) == 0
+             && ip_directement_sous(final_dossier, final) && MoveFileExW(final, NULL, MOVEFILE_DELAY_UNTIL_REBOOT))
         rc = 1;
     else rc = -1;
     CloseHandle(h);
