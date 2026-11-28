@@ -23,15 +23,16 @@
 - C : MSVC `/std:c11 /W4 /WX /utf-8 /MT`, exe en `/O1`, module en `/O2`. Colle C++ : `/std:c++17 /EHs-c- /GR-`, `new (std::nothrow)`, aucune bibliothèque standard C++ : aucune exception ne peut exister, donc aucune ne traverse COM. Tout en-tête C porte `extern "C"` sous `__cplusplus`. Tests purs aussi avec `gcc -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined`.
 - Commentaires en français sans accents, comme DriverJBL-Q Custom et DriverSD-Neo Custom. Textes affichés en français avec accents.
 - Exe de moins de 1 Mo (1 048 576 octets), DLL incluse en ressource, refusé au-delà par la CI.
+- La caméra virtuelle ne propose aux applications que NV12, YUY2, UYVY et RGB32 (jamais MJPG) : code éprouvé dans `essai/src/vcam_dll.cpp` (descripteur filtré, tour 2 des vérifications).
 - Fenêtre : skill `cahier-des-charges-design`, puis `apple-hig-design`. Police Instrument Sans, graisses 400 et 600. Clair ou sombre selon Windows.
 - Workflow : compile et teste à chaque poussée, publie seulement depuis `main`, puis déplace le tag `deploye` sur le commit publié.
 - Création du dépôt GitHub, poussée vers `main` et publication : seulement avec l'accord explicite de l'utilisateur, demandé à l'étape prévue.
 
-**Décision du plan (écart à signaler) :** la conception (§7.2) fait réappliquer les réglages gardés par la réactivation. Le plan les fait réappliquer par le module à chaque démarrage du flux : la réactivation n'a alors plus besoin d'ouvrir la Facecam, ce qui évite un démarrage de plus (cause des gels). Le résultat pour l'utilisateur est le même : « Réappliqués à chaque branchement ».
+**Décision du plan :** les réglages gardés sont réappliqués par le module à chaque démarrage du flux, et non par la réactivation : celle-ci n'ouvre jamais la Facecam. La conception (§7.2) a été mise à jour en ce sens après les vérifications de la tâche 1 (§5 bis), qui ont aussi supprimé le déclencheur au branchement et ajouté le filtrage des formats.
 
 ## Points de vigilance de la relecture
 
-1. **Format ou résolution inattendus** (Teams en 1280 × 720 NV12, OBS en 1920 × 1080 YUY2, une application qui demande du MJPG) : les pixels chauds restent masqués à toute résolution, et un format compressé ou inconnu passe sans être touché, sans plantage du service caméra. Tests dans les tâches 3 et 7.
+1. **Format ou résolution inattendus** (Teams en 1280 × 720 NV12, OBS en 1920 × 1080 YUY2, une application qui impose malgré tout un type compressé) : les pixels chauds restent masqués à toute résolution, MJPG n'est jamais proposé, et un format compressé ou inconnu passe sans être touché, sans plantage du service caméra. Tests dans les tâches 3 et 7, essai réel dans la tâche 9.
 2. **Fichiers de ProgramData abîmés** (`reglages.json` tronqué ou d'un mauvais type, `pixels.txt` vide ou de 10 000 lignes, `etat.json` absent, `commande.json` resté d'une ancienne session) : module et fenêtre continuent avec les valeurs par défaut, et une vieille commande n'est jamais rejouée. Tests dans les tâches 2, 7 et 8.
 3. **Facecam débranchée ou flux arrêté pendant un étalonnage ou une proposition** : l'opération finit en échec avec un message, la fenêtre ne reste pas bloquée sur « en cours », et le flux suivant repart avec les réglages gardés. Tests dans les tâches 5, 6, 7 et 11.
 4. **Deux applications qui ouvrent « Facecam corrigée » coup sur coup** (aperçu Teams puis réunion, OBS qui relance sa source) : le délai de 2 s s'applique et la Facecam ne gèle pas, ou le gel est détecté et relancé. Essai réel dans la tâche 9.
@@ -72,7 +73,7 @@ Ces vérifications peuvent changer la solution : rien d'autre ne commence avant 
 
 **Interfaces :**
 - Produit (`reglages.h`, sans Windows) :
-  - `#define RG_KELVIN_MIN 2800`, `RG_KELVIN_MAX 12500`, `RG_KELVIN_PAS 100`, `RG_LUM_MAX 255`, `RG_CON_MAX 10`, `RG_LISSAGE_DEFAUT 60`, `PX_MAX 512`, `PX_REF_W 1920`, `PX_REF_H 1080`, et les valeurs par défaut de la Facecam relevées à la tâche 1 : `RG_DEF_KELVIN`, `RG_DEF_LUM`, `RG_DEF_CON`.
+  - `#define RG_KELVIN_MIN 2800`, `RG_KELVIN_MAX 12500`, `RG_KELVIN_PAS 100`, `RG_LUM_MAX 255`, `RG_CON_MAX 10`, `RG_LISSAGE_DEFAUT 60`, `PX_MAX 512`, `PX_REF_W 1920`, `PX_REF_H 1080`, et les valeurs par défaut de la Facecam relevées à la tâche 1 : `RG_DEF_AUTO 1`, `RG_DEF_KELVIN 3200`, `RG_DEF_LUM 128`, `RG_DEF_CON 3`.
   - `typedef struct { int x, y, r; } defect;` (coordonnées au zoom 100 %, image 1920 × 1080)
   - `typedef struct { int auto_bb, kelvin, luminosite, contraste; } image_vals;`
   - `typedef struct { int image_gardee; image_vals image; int lissage; int masquage; } reglages;`
@@ -119,7 +120,7 @@ CHECK(px_parse(dix_mille_lignes(), d, PX_MAX) == PX_MAX);
 - Consomme : `defect`, `PX_REF_W`, `PX_REF_H` (tâche 2) ; table et centre du zoom (tâche 1, section 5 bis).
 - Produit (`frame.h`) : `typedef enum { PF_NV12, PF_YUY2, PF_UYVY, PF_RGB32, PF_AUTRE } pixfmt;` et `typedef struct { pixfmt fmt; uint8_t *scan0; long pitch; int w, h, luma_rows; } frame;` (`luma_rows` : lignes du plan Y alloué, NV12 seulement ; `pitch` peut être négatif).
 - Produit (`mask.h`) : `void mask_frame(const frame *f, const defect *d, int n)` : comme `MaskFrame` de l'essai (mise à l'échelle depuis 1920 × 1080, rayon chroma horizontal `r/2+1`, vertical `r` en 4:2:2). `PF_AUTRE` : image intacte.
-- Produit (`zoom.h`) : `double zoom_scale(int raw)` ; `int zoom_apply(const defect *in, int n, double s, defect *out)` : zoom centré sur `ZOOM_CX`, `ZOOM_CY`, `x' = cx + (x - cx) × s` arrondi, `r' = max(r, round(r × s))`, points sortis de l'image retirés ; renvoie le nombre.
+- Produit (`zoom.h`) : `double zoom_scale(int raw)` : `(9 + raw) / 10` (mesuré à la tâche 1), `raw` borné à 1..31 ; `#define ZOOM_CX 959.5`, `ZOOM_CY 539.5` ; `int zoom_apply(const defect *in, int n, double s, defect *out)` : zoom centré sur `ZOOM_CX`, `ZOOM_CY`, `x' = cx + (x - cx) × s` arrondi, `r' = max(r, round(r × s))`, points sortis de l'image retirés ; renvoie le nombre.
 
 - [ ] **Étape 1 : écrire les tests qui échouent**, en reprenant ce que vérifiait `essai/test/check_mask.py`, sans Python :
 
@@ -132,10 +133,10 @@ CHECK(octets_identiques(apres_autre, avant_autre));           /* PF_AUTRE (MJPG)
 /* defauts aux bords (0,0), (1919,1079) : pas d'acces hors image (sanitizers) */
 /* 1280 x 720 : le defaut (960,540,3) masque autour de (640,360) */
 /* pitch negatif (RGB32 de bas en haut) : meme resultat qu'en pitch positif */
-CHECK(zoom_scale(1) == 1.0);
+CHECK(zoom_scale(1) == 1.0 && fabs(zoom_scale(2) - 1.1) < 1e-9 && fabs(zoom_scale(31) - 4.0) < 1e-9 && zoom_scale(0) == 1.0);
 CHECK(zoom_apply(d, n, 1.0, out) == n && memcmp(d, out, n * sizeof *d) == 0);
 CHECK(centre_inchange(ZOOM_CX, ZOOM_CY, 1.5));
-/* points mesures a la tache 1 : zoom_apply(liste zoom 1, zoom_scale(z)) retombe a 2 px pres sur les points vus au zoom z */
+/* zoom 2 : le point (697,244) va en (cx + (697 - cx) * 1.1, cy + (244 - cy) * 1.1) arrondi, rayon 3 -> 3 ; zoom 31 : rayon 2 -> 8 */
 CHECK(point_sorti_retire());
 ```
 
@@ -271,7 +272,8 @@ CHECK(prop_step(&stats_parfaites, &cur, &next) == 1);
   - `typedef struct pipeline pipeline;` `pipeline *pl_new(void);` `void pl_free(pipeline *p);`
   - `void pl_reglages(pipeline *p, const reglages *r, const cam_ops *cam)` : `cam` NULL hors flux ; pendant un flux, une image gardée qui change est appliquée à la caméra.
   - `void pl_defauts(pipeline *p, const defect *d, int n)` : liste au zoom 100 %.
-  - `void pl_debut(pipeline *p, const cam_ops *cam, uint64_t now_ms)` : lit le zoom (échec : garde le dernier connu, `pl_zoom_lu` le dit au journal) et les valeurs de la caméra, applique l'image gardée, abandonne une opération en cours (`calib_abort`, ou échec « Interrompu » pour une proposition).
+  - `void pl_debut(pipeline *p, const cam_ops *cam, uint64_t now_ms)` : nouveau flux ; abandonne une opération en cours (`calib_abort`, ou échec « Interrompu » pour une proposition). Ne touche pas la caméra : avant la première image, la lecture du zoom échoue (tâche 1).
+  - À la première image, `pl_image` lit le zoom (échec : nouvel essai aux images suivantes, 3 au plus, puis dernier zoom connu, et `pl_zoom_lu` le dit au journal), lit les valeurs de la caméra et applique l'image gardée.
   - `void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t now_ms)` : proposer, annuler (`prop_restore` de `avant`), étalonner.
   - `int pl_image(pipeline *p, const frame *f, const cam_ops *cam, uint64_t now_ms)` : dans cet ordre, étape d'étalonnage sur l'image brute, masquage (liste passée par `zoom_apply`, sauf si `masquage` vaut 0), lissage, étape de proposition. Renvoie 1 si l'état de l'opération a changé.
   - `void pl_fin(pipeline *p);` `void pl_etat(const pipeline *p, etat *out);` (sans `maj`) ; `int pl_zoom_lu(const pipeline *p);`
@@ -287,7 +289,7 @@ CHECK(etat_statut(NULL, 0, now) == ST_ABSENTE && etat_statut(NULL, 1, now) == ST
 CHECK(etat_statut(&gel_recent, 1, now) == ST_GELEE && etat_statut(&gel_ancien, 1, now) == ST_ACTIVE);
 CHECK(etat_frais(&maj_il_y_a_1s, now) && !etat_frais(&maj_il_y_a_2s, now) && !etat_frais(&flux_false, now));
 /* pipeline, avec fakecam */
-pl_reglages(p, &garde_5600, NULL); pl_debut(p, &cam, 0);
+pl_reglages(p, &garde_5600, NULL); pl_debut(p, &cam, 0); CHECK(fake.nb_set == 0); pl_image(p, &img, &cam, 33);
 CHECK(fake.v[CTL_KELVIN] == 5600 && fake.v[CTL_BB_AUTO] == 0 && fake.nb_set == 4);
 CHECK(debut_sans_image_gardee_ne_regle_rien());
 CHECK(zoom_illisible_garde_le_dernier() && !pl_zoom_lu(p));
@@ -313,11 +315,11 @@ CHECK(debut_pendant_operation_donne_interrompu());                      /* vigil
 - Consomme : tâches 2 à 7.
 - Produit (`journal.h`, Windows) : `void jr_ecrire(const char *origine, const char *fmt, ...)` : ligne horodatée dans `journal.log` du dossier de données, ouverture en ajout, partage lecture et écriture, fermeture ; au-delà de 1 Mo, `journal.log` devient `journal.log.old`. `origine` : `"module"` ou `"appli"`.
 - Produit (`donnees.h`, Windows, utilisé par l'exe et la DLL) : `#define DF_DIR L"C:\\ProgramData\\DriverFacecam"` ; `void df_dossier(const wchar_t *dir)` (pour les tests) ; `int df_lire_reglages(reglages *r)` (défauts si absent ou illisible) ; `int df_ecrire_reglages(const reglages *r)` ; `int df_lire_pixels(defect *d, int max)` ; `int df_ecrire_pixels(const defect *d, int n)` ; `int df_ecrire_commande(const commande *c)` ; `int df_prendre_commande(commande *c)` (1 si une commande est lue, le fichier est alors supprimé ; une commande de plus de 15 s est supprimée sans être rendue) ; `int df_lire_etat(etat *e)` ; `int df_ecrire_etat(const etat *e)` ; `unsigned long long df_mtime(const wchar_t *nom)`. Toute écriture passe par un `.tmp` puis `MoveFileExW(..., MOVEFILE_REPLACE_EXISTING)`.
-- Produit (`uvc.h`) : `void uvc_cam_ops(IKsControl *ks, cam_ops *out)` : `cam_ops` sur `PROPSETID_VIDCAP_VIDEOPROCAMP` (luminosité, contraste, balance des blancs avec drapeau auto ou manuel) et `PROPSETID_VIDCAP_CAMERACONTROL` (zoom, exposition avec drapeau auto), tailles de tampon corrigées selon la tâche 1.
+- Produit (`uvc.h`) : `void uvc_cam_ops(IKsControl *ks, cam_ops *out)` : `cam_ops` sur `PROPSETID_VIDCAP_VIDEOPROCAMP` (luminosité, contraste, balance des blancs avec drapeau auto ou manuel) et `PROPSETID_VIDCAP_CAMERACONTROL` (zoom, exposition avec drapeau auto), propriété et tampon de la taille de `KSPROPERTY_VIDEOPROCAMP_S` (40 octets, validée à la tâche 1). Une requête en échec est refaite une fois (la première après ouverture échoue parfois en 0x80070018).
 - Produit : `FacecamVCam.dll`, exports `DllGetClassObject`, `DllCanUnloadNow`, `DllRegisterServer`, `DllUnregisterServer` (ces deux derniers écrivent ou retirent `HKLM\SOFTWARE\Classes\CLSID\{CCCBEE15-…}\InprocServer32`, `ThreadingModel` = `Both`).
 
 Comportements de `vcam.cpp`, en plus du relais de l'essai (`Activate`, `Source`, `Stream`, `IKsControl`, `IMFSampleAllocatorControl`) :
-- `Source::Start` : si le dernier arrêt de la source interne date de moins de 2 s, `Sleep` du reste ; puis `Start` interne ; `uvc_cam_ops` sur la source interne, `pl_debut`, journal du zoom lu. Minuteur unique de 4 s (`CreateTimerQueueTimer`) : sans image, `ReportEventW` (source « DriverFacecam », erreur, événement 1, « Facecam gelée : aucune image 4 s après le démarrage »), `gel` dans l'état, journal.
+- `Source::Start` : si le dernier arrêt de la source interne date de moins de 2 s, `Sleep` du reste ; puis `Start` interne ; `uvc_cam_ops` sur la source interne, `pl_debut`. Descripteur de présentation filtré (formats non compressés seulement), repris de `essai/src/vcam_dll.cpp` : `Start` reporte le type choisi sur le descripteur interne. Minuteur unique de 4 s (`CreateTimerQueueTimer`) : sans image, `ReportEventW` (source « DriverFacecam », erreur, événement 1, « Facecam gelée : aucune image 4 s après le démarrage »), `gel` dans l'état, journal.
 - Chaque image : toutes les 100 ms, rechargement de `reglages.json` et `pixels.txt` si leur date a changé, puis `df_prendre_commande` ; verrouillage du tampon comme l'essai ; `pl_image` ; état écrit toutes les 500 ms et dès qu'une opération change ; `pl_prendre_pixels` puis `df_ecrire_pixels` ; temps moyen par image mesuré.
 - `Stop` et `Shutdown` : heure d'arrêt, `pl_fin`, `flux` à 0 dans l'état, journal du nombre d'images.
 - Journal : chaque démarrage (format, zoom lu), chaque gel, chaque changement de réglage rechargé, chaque opération et son issue.
@@ -361,7 +363,7 @@ CHECK(journal_au_dela_de_1Mo_devient_old() && taille(L"journal.log") < 1048576);
 4. `DllRegisterServer` par `LoadLibraryW` et `GetProcAddress`.
 5. `C:\ProgramData\DriverFacecam\` avec ses droits ; `pixels.txt` de la ressource 103 s'il n'existe pas ; `reglages.json` laissé tel quel s'il existe.
 6. Source d'événements : `HKLM\SYSTEM\CurrentControlSet\Services\EventLog\Application\DriverFacecam`, `EventMessageFile` = `%SystemRoot%\Microsoft.NET\Framework64\v4.0.30319\EventLogMessages.dll`, `TypesSupported` = 7.
-7. Tâches (`ITaskService`, `RegisterTask` avec un XML) : « réactivation » : déclencheurs ouverture de session de l'utilisateur et événement de branchement (XPath de la tâche 1), utilisateur courant, `InteractiveToken`, `LeastPrivilege`, `IgnoreNew`, durée maximale 1 min. « relance » : déclencheur `*[System[Provider[@Name='DriverFacecam'] and EventID=1]]` du journal Application, SYSTEM, `HighestAvailable`, `IgnoreNew`. Si la tâche 1 a montré que `pnputil` ne débloque pas la Facecam, la tâche « relance » n'est pas créée, et la fenêtre dit « Facecam gelée : débranche-la et rebranche-la ».
+7. Tâches (`ITaskService`, `RegisterTask` avec un XML) : « réactivation » : déclencheur ouverture de session de l'utilisateur seulement (aucun événement d'arrivée n'existe, et la redéclaration n'est pas nécessaire après un rebranchement, tâche 1), utilisateur courant, `InteractiveToken`, `LeastPrivilege`, `IgnoreNew`, durée maximale 1 min. « relance » : déclencheur `*[System[Provider[@Name='DriverFacecam'] and EventID=1]]` du journal Application, SYSTEM, `HighestAvailable`, `IgnoreNew`. La tâche 1 n'a pas pu observer `pnputil` sur une Facecam vraiment gelée : la relance est construite et vérifiée à l'étape 4 ; si elle ne débloque pas la Facecam, la tâche « relance » est retirée de l'installeur et la fenêtre dit « Facecam gelée : débranche-la et rebranche-la ».
 8. Raccourci « DriverFacecam » dans `%ProgramData%\Microsoft\Windows\Start Menu\Programs` (`IShellLinkW`), entrée `HKLM\…\Uninstall\DriverFacecam` (`DisplayName` « DriverFacecam Custom », `DisplayVersion`, `Publisher` « Ninjathune », `DisplayIcon`, `UninstallString` `"…\DriverFacecam.exe" /desinstaller`, `NoModify`, `NoRepair`, `EstimatedSize`).
 
 `inst_relancer` : `fc_instance`, `pnputil.exe /restart-device "<id>"` (`CreateProcessW`, attente 30 s au plus), journal, puis `IRegisteredTask::Run` de la tâche « réactivation ». `inst_desinstaller` : `vc_retirer(VC_CLSID)`, tâches, source d'événements, `DllUnregisterServer`, raccourci, entrée de désinstallation, fichiers de Program Files (un fichier encore utilisé, l'exe lui-même ou la DLL chargée, est supprimé au redémarrage par `MOVEFILE_DELAY_UNTIL_REBOOT`), puis « Supprimer aussi les réglages et l'étalonnage ? » (Oui / Non) pour ProgramData.
@@ -371,7 +373,7 @@ CHECK(journal_au_dela_de_1Mo_devient_old() && taille(L"journal.log") < 1048576);
 - [ ] **Étape 3 : `tools/check-mingw.sh`, pousser `dev`, CI.** Attendu : exe de moins de 1 048 576 octets, artefact disponible.
 - [ ] **Étape 4 : essais réels.** Envoyer l'exe à l'utilisateur (`SendUserFile`). Il le lance par un double-clic. Vérifier, avec le journal et les captures (`device_stage_files` sur `C:\ProgramData\DriverFacecam`) :
   1. installation sans script, essai retiré (une seule « Facecam corrigée » dans la liste des caméras) ;
-  2. application Caméra puis Teams sur « Facecam corrigée » : image masquée et lissée, temps par image au journal ≤ 3 ms ;
+  2. application Caméra, Teams et OBS (à installer) sur « Facecam corrigée » : format non compressé au journal, image masquée et lissée, y compris en 1280 × 720 objectif couvert, temps par image au journal ≤ 3 ms ;
   3. débrancher puis rebrancher : la caméra revient seule ;
   4. aperçu Teams puis réunion, et cinq ouvertures coup sur coup (outil d'essai `Cycles` sur la caméra virtuelle) : pas de gel, ou gel au journal, relance et retour de l'image (vigilance 4) ;
   5. aucun processus DriverFacecam en mémoire après coup (`tasklist` dans le journal de l'outil d'essai, ou le Gestionnaire des tâches par l'utilisateur) ;

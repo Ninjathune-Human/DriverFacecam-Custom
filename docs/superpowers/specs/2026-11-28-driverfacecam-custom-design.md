@@ -47,7 +47,7 @@ Le produit est une caméra virtuelle Windows, **« Facecam corrigée »**, que T
 - **Windows 11, build 22621 ou plus récent.** L'API des caméras associées (`MF_VIRTUALCAMERA_ASSOCIATED_CAMERA_SOURCES`) l'exige. Le PC est en 26100 (24H2).
 - **Le module de la caméra virtuelle est chargé par le service caméra de Windows (Frame Server), sous le compte Service local.** Il doit donc être dans un dossier que seul un administrateur peut modifier (`C:\Program Files\DriverFacecam`), et son enregistrement COM est dans HKLM. Installer ou mettre à jour le module demande la confirmation de Windows ; c'est accepté par l'utilisateur.
 - **La Facecam gèle d'elle-même** quand on la redémarre plusieurs fois rapidement (mesuré sans la caméra virtuelle : gel au 2e démarrage, à 0,2 s du premier). Seul un débranchement la débloquait pendant l'essai.
-- **Après un débranchement de la Facecam, « Facecam corrigée » cesse de fonctionner** (ouverture en erreur 0x80070003) jusqu'à ce qu'on la redéclare (`MFCreateVirtualCamera` + `Start`, sans droits administrateur).
+- ~~Après un débranchement de la Facecam, « Facecam corrigée » cesse de fonctionner jusqu'à ce qu'on la redéclare.~~ Observé pendant l'essai, mais **démenti par les vérifications** (§5 bis) : après un rebranchement, elle a redonné des images sans redéclaration.
 - **La position des pixels chauds dépend du zoom de la caméra**, qui est un zoom numérique fait dans la caméra.
 - **Les réglages de la caméra sont perdus au débranchement** tant qu'on ne sait pas les enregistrer dans sa mémoire (partie 3).
 - Compilation : l'utilisateur n'a pas Visual Studio. Tout se compile en dehors de son PC (GitHub Actions). L'essai a été compilé avec MinGW-w64 sous Linux, sans dépendance hors système.
@@ -73,6 +73,18 @@ Sources de l'essai dans `essai/` (C++, MinGW). Mesures sur le PC de l'utilisateu
 - Zoom : le passage de « 120 % » (affiché par Elgato Studio) à 100 % correspond à un zoom centré de facteur 1,091 ; avec ce modèle, 4 pixels chauds se recalent à moins de 2 px.
 - Lecture du zoom par `KSPROPERTY_CAMERACONTROL_ZOOM` : valeur brute 1 au zoom 100 %. La lecture a échoué (0x80070018) dans certaines sessions ; à fiabiliser.
 - Le service caméra n'a jamais planté à cause du module (aucun rapport d'erreur Windows).
+
+## 5 bis. Résultats des vérifications (28/11/2026, trois passages sur le PC)
+
+Outils : modes `Verif`, `Relance`, `Verif3` de `essai/src/setup.cpp`, DLL d'essai v6. Journaux relus : `verif.log`, `vcam.log`.
+
+1. **Teams** liste « Facecam corrigée ». Au premier passage, il l'a ouverte en **MJPG 1280 × 720**, format compressé que le module ne peut pas corriger. Avec la DLL qui ne propose que les formats non compressés (NV12, YUY2, UYVY, RGB32 ; 18 formats réduits à 12 sur le flux principal), Teams a choisi **NV12 1280 × 720 à 30 i/s**, masquage et lissage actifs (943 images en 58 s). L'application Caméra prend NV12 1920 × 1080 (tampon GPU). **OBS n'est pas installé : vérification reportée à la tâche 9.**
+2. **Réglage pendant un flux** : le module a réglé la luminosité de la Facecam par `IKsControl` sur la source interne pendant que l'application Caméra s'en servait (220, relu 220, puis 128, relu 128), et l'effet était visible. La relecture des fichiers toutes les 500 ms suffit.
+3. **Gels** : ils arrivent aussi en usage normal. Un troisième démarrage par l'application Caméra, 11 s après le précédent et sans requête particulière, n'a reçu aucune image (puis `Start` bloqué 5 s). Dix démarrages espacés de 1,3 s, eux, n'ont pas gelé. Le délai de 2 s reste utile mais ne suffit pas : la détection et la relance sont nécessaires. `pnputil /restart-device` sur l'instance `USB\VID_0FD9&PID_0078&MI_00\…` répond 0 et la Facecam redonne des images juste après, **mais l'effet sur une Facecam vraiment gelée n'a pas pu être observé** (à vérifier à la tâche 9). Le Service local peut écrire dans le journal Application (source enregistrée par l'installeur).
+4. **Branchement** : sur 1 151 journaux Windows, aucun événement d'arrivée de la Facecam ; seul l'arrachement est noté (`Microsoft-Windows-Kernel-PnP/Device Management`, événement 1010). Mais **après un rebranchement, « Facecam corrigée » a redonné des images sans redéclaration** (253 puis 449 images). Décision : pas de déclencheur au branchement (§7.2).
+5. **Zoom** : lu sans erreur dès la première image du flux (lu avant `Start`, il échouait en 0x80070018). La première requête `IKsControl` après ouverture échoue parfois en 0x80070018, la suivante réussit : une nouvelle tentative suffit. **Facteur d'échelle = (9 + zoom brut) / 10**, zoom centré sur le centre de l'image (959,5 ; 539,5) : mesuré pour les crans 2 à 12 à 0,002 près, et 4,02 au cran 31. **Après un rebranchement, la Facecam repart au cran 2** (sa valeur par défaut), soit +10 % : la prise en compte du zoom est indispensable.
+6. **Commandes UVC** (plage, pas, défaut) : luminosité 0 à 255, 1, 128 ; contraste 0 à 10, 1, 3 ; balance des blancs 2800 à 12 500 K, 100, 3200, auto par défaut ; zoom 1 à 31, 1, 2 ; exposition −13 à −2, 1, −6, auto par défaut.
+7. **Formats natifs** de la Facecam (flux principal) : UYVY, NV12 et MJPG en 1920 × 1080, 1280 × 720 et 960 × 540, à 30 et 60 i/s. Un second flux (photo, 1 i/s) existe jusqu'à 4128 × 3096.
 
 ## 6. Architecture
 
@@ -108,8 +120,9 @@ La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la m�
 
 ### 7.2 Réactivation automatique
 
-- La tâche « réactivation » se déclenche **à l'ouverture de session** et **au branchement de la Facecam**. Elle lance `DriverFacecam.exe /reactiver`, qui redéclare « Facecam corrigée », réapplique les réglages gardés (§7.5) et se termine.
-- Le déclencheur exact au branchement (événement de journal Windows à surveiller) est à déterminer et à vérifier.
+- La tâche « réactivation » se déclenche **à l'ouverture de session** seulement. Elle lance `DriverFacecam.exe /reactiver`, qui redéclare « Facecam corrigée » par sécurité et se termine.
+- Pas de déclencheur au branchement : Windows n'écrit aucun événement d'arrivée de la Facecam (§5 bis), et la caméra virtuelle fonctionne sans redéclaration après un rebranchement.
+- Les réglages gardés sont réappliqués par le module à chaque démarrage du flux (§7.5), ce qui couvre chaque branchement.
 
 ### 7.3 Protection contre les gels
 
@@ -129,6 +142,7 @@ La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la m�
   5. rayon 3 si le point s'étend sur 5 px ou plus, 2 sinon ;
   6. elle enregistre la liste (coordonnées au zoom 100 %) et affiche le nombre trouvé.
 - **Masquage** dans le module (algorithme de `essai/src/mask.cpp`) : chaque carré est remplacé par une interpolation depuis les pixels qui l'entourent, sur la luma et la chroma, pour NV12, YUY2, UYVY et RGB32.
+- **Formats proposés** : la caméra virtuelle ne propose aux applications que ces quatre formats non compressés (jamais MJPG), pour que la correction s'applique partout (§5 bis, point 1).
 - **Zoom :** au démarrage du flux, le module lit le zoom de la caméra et recalcule les positions (zoom centré). La correspondance entre valeur brute de zoom et facteur d'échelle est à établir par mesure ; un point est déjà connu (« 120 % » d'Elgato Studio = facteur 1,091). Si le zoom est illisible, le module garde le dernier zoom connu et le note au journal.
 - Interrupteur pour couper le masquage.
 
