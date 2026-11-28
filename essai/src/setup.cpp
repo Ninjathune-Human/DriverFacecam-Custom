@@ -7,7 +7,8 @@
 //   FacecamVCamSetup verif                     verifications guidees (administrateur, journal verif.log)
 //   FacecamVCamSetup relance                   gel provoque puis redemarrage logiciel (administrateur)
 // Si plus aucune image n'arrive pendant 6 s, l'outil s'arrete avec le code 3 (camera gelee),
-// sauf en mode relance ou le gel est attendu : il est note et le test continue.
+// sauf en modes relance et verif : le gel est note et le test continue (verif : redemarrage logiciel
+// de la Facecam, puis une reprise de l'etape).
 #include <initguid.h>
 #include <windows.h>
 #include <shellapi.h>
@@ -28,7 +29,6 @@
 #include <cmath>
 #include "vcam_decls.h"
 #include <ksmedia.h>
-#include "ksalt.h"
 #include "log.h"
 
 static const wchar_t* g_logName = L"setup";     // « verif » pour les modes verif et relance
@@ -653,11 +653,14 @@ static void ParseMembers(const BYTE* b, ULONG len, bool defaults, CtlInfo& o) {
                 (unsigned long)h->MembersSize, (unsigned long)h->MembersCount, (unsigned long)h->Flags);
         for (ULONG k = 0; k < h->MembersCount; ++k, off += h->MembersSize) {
             const BYTE* m = b + off;
-            if (h->MembersFlags == KSPROPERTY_MEMBER_STEPPEDRANGES && h->MembersSize >= sizeof(KSPROPERTY_STEPPING_LONG)) {
+            bool ranges = h->MembersFlags == KSPROPERTY_MEMBER_RANGES || h->MembersFlags == KSPROPERTY_MEMBER_STEPPEDRANGES;
+            // Membre de 16 o ou plus : KSPROPERTY_STEPPING_LONG (pas, reserve, min, max), meme si le pilote annonce
+            // RANGES (cas de la Facecam). Membre de 8 o : bornes seules.
+            if (ranges && h->MembersSize >= sizeof(KSPROPERTY_STEPPING_LONG)) {
                 const KSPROPERTY_STEPPING_LONG* s = (const KSPROPERTY_STEPPING_LONG*)m;
                 o.rangeOk = true; o.mn = s->Bounds.SignedMinimum; o.mx = s->Bounds.SignedMaximum; o.step = (LONG)s->SteppingDelta;
-                LogOnly(L"        plage %ld a %ld, pas %lu", (long)o.mn, (long)o.mx, (unsigned long)s->SteppingDelta);
-            } else if (h->MembersFlags == KSPROPERTY_MEMBER_RANGES && h->MembersSize >= sizeof(KSPROPERTY_BOUNDS_LONG)) {
+                LogOnly(L"        KSPROPERTY_STEPPING_LONG : plage %ld a %ld, pas %lu", (long)o.mn, (long)o.mx, (unsigned long)s->SteppingDelta);
+            } else if (ranges && h->MembersSize >= sizeof(KSPROPERTY_BOUNDS_LONG)) {
                 const KSPROPERTY_BOUNDS_LONG* r = (const KSPROPERTY_BOUNDS_LONG*)m;
                 o.rangeOk = true; o.mn = r->SignedMinimum; o.mx = r->SignedMaximum; o.step = 0;
                 LogOnly(L"        plage %ld a %ld (pas non precise)", (long)o.mn, (long)o.mx);
@@ -685,6 +688,7 @@ static HRESULT Support(IKsControl* ks, const Ctl& c, ULONG type, CtlInfo& o) {
         std::vector<BYTE> buf(size, 0);
         ULONG ret = 0;
         hr = ks->KsProperty(&p.Property, sizeof p, buf.data(), size, &ret);
+        Alive();                                            // la camera a repondu
         LogOnly(L"    %ls : hr=0x%08lx, propriete %u o, tampon %lu o, rendus %lu o", what, (unsigned long)hr,
                 (unsigned)sizeof p, (unsigned long)size, (unsigned long)ret);
         if (FAILED(hr)) return hr;
@@ -699,33 +703,41 @@ static HRESULT Support(IKsControl* ks, const Ctl& c, ULONG type, CtlInfo& o) {
     return hr;
 }
 
-// Plage, pas, defaut, puis 10 lectures GET (HRESULT et tailles au journal). A la premiere
-// erreur, et une fois pour le zoom meme sans erreur, les dispositions de secours sont essayees.
+static void LogGet(const wchar_t* what, HRESULT hr, const CtlProp& p, ULONG ret) {
+    LogOnly(L"    %ls : hr=0x%08lx, propriete %u o, tampon %u o, rendus %lu o, valeur %ld, drapeaux 0x%lx (%ls), capacites 0x%lx",
+            what, (unsigned long)hr, (unsigned)sizeof p, (unsigned)sizeof p, (unsigned long)ret, (long)p.Value,
+            (unsigned long)p.Flags, Mode(p.Flags), (unsigned long)p.Capabilities);
+}
+
+// Plage, pas, defaut, puis 10 lectures GET (HRESULT et tailles au journal). Une lecture en erreur
+// est refaite une fois, a l'identique, 100 ms plus tard.
 static void ProbeCtl(IKsControl* ks, const Ctl& c, CtlInfo& o) {
     LogOnly(L"  --- %ls ---", c.name);
     HRESULT hb = Support(ks, c, KSPROPERTY_TYPE_BASICSUPPORT, o);
     HRESULT hd = Support(ks, c, KSPROPERTY_TYPE_DEFAULTVALUES, o);
-    HRESULT last = S_OK, alt = S_OK; bool altTried = false; LONG altVal = 0;
+    HRESULT last = S_OK; int retried = 0, retryOk = 0;
     for (int i = 1; i <= 10; ++i) {
         CtlProp p; ULONG ret = 0;
         HRESULT hr = GetCtl(ks, c, p, ret);
-        LogOnly(L"    GET %d/10 : hr=0x%08lx, propriete %u o, tampon %u o, rendus %lu o, valeur %ld, drapeaux 0x%lx (%ls), capacites 0x%lx",
-                i, (unsigned long)hr, (unsigned)sizeof p, (unsigned)sizeof p, (unsigned long)ret, (long)p.Value,
-                (unsigned long)p.Flags, Mode(p.Flags), (unsigned long)p.Capabilities);
+        Alive();
+        wchar_t what[32]; _snwprintf(what, 31, L"GET %d/10", i); what[31] = 0;
+        LogGet(what, hr, p, ret);
+        if (FAILED(hr)) {
+            ++retried;
+            Sleep(100);
+            hr = GetCtl(ks, c, p, ret);
+            Alive();
+            _snwprintf(what, 31, L"GET %d/10 refait", i); what[31] = 0;
+            LogGet(what, hr, p, ret);
+            if (SUCCEEDED(hr)) ++retryOk;
+        }
         if (SUCCEEDED(hr)) {
             ++o.reads;
             if (!o.curOk) { o.curOk = true; o.cur = p.Value; o.flags = p.Flags; }
-        } else {
-            last = hr;
-            if (!altTried) { altTried = true; alt = KsGetAlternatives(ks, *c.set, c.id, &altVal, LogOnly, c.name); }
-        }
+        } else last = hr;
         Sleep(100);
     }
-    if (!altTried && c.set == &kCamCtrl && c.id == KSPROPERTY_CAMERACONTROL_ZOOM) {
-        LogOnly(L"    %ls lu sans erreur : dispositions de secours essayees une fois pour comparaison", c.name);
-        KsGetAlternatives(ks, *c.set, c.id, &altVal, LogOnly, c.name);
-    }
-    wchar_t rng[96], def[96], cur[96], sec[64] = {};
+    wchar_t rng[96], def[96], cur[96], rep[64] = {};
     if (o.rangeOk) _snwprintf(rng, 95, L"plage %ld a %ld, pas %ld", (long)o.mn, (long)o.mx, (long)o.step);
     else if (FAILED(hb)) _snwprintf(rng, 95, L"plage illisible (0x%08lx)", (unsigned long)hb);
     else if (o.rangeUnsure) _snwprintf(rng, 95, L"plage incertaine (disposition non reconnue, voir verif.log)");
@@ -736,10 +748,9 @@ static void ProbeCtl(IKsControl* ks, const Ctl& c, CtlInfo& o) {
     else _snwprintf(def, 95, L"defaut non fourni");
     if (o.curOk) _snwprintf(cur, 95, L"valeur %ld (%ls)", (long)o.cur, Mode(o.flags));
     else _snwprintf(cur, 95, L"lecture impossible (0x%08lx)", (unsigned long)last);
-    if (altTried && SUCCEEDED(alt)) _snwprintf(sec, 63, L" ; secours : valeur %ld", (long)altVal);
-    else if (altTried) _snwprintf(sec, 63, L" ; secours en echec (0x%08lx)", (unsigned long)alt);
-    rng[95] = 0; def[95] = 0; cur[95] = 0; sec[63] = 0;
-    Out(L"  %ls : %ls, %ls ; lectures %d/10 OK, %ls%ls", c.name, rng, def, o.reads, cur, sec);
+    if (retried) _snwprintf(rep, 63, L", dont %d refaite(s) avec succes sur %d", retryOk, retried);
+    rng[95] = 0; def[95] = 0; cur[95] = 0; rep[63] = 0;
+    Out(L"  %ls : %ls, %ls ; lectures %d/10 OK%ls, %ls", c.name, rng, def, o.reads, rep, cur);
 }
 
 // Lit des images pendant ms millisecondes ; garde la derniere.
@@ -766,7 +777,7 @@ static void ZoomMap(Reader& r, IKsControl* ks, const CtlInfo& z) {
     Watch(true, L"demarrage du flux (carte du zoom)");
     HRESULT hr = r.Read(30, nullptr);
     for (LONG v : zs) {
-        if (FAILED(hr)) break;
+        if (FAILED(hr) || !Mine()) break;                  // fil abandonne apres un gel : il s'arrete
         if (z.rangeOk && (v < z.mn || v > z.mx)) {
             Out(L"  zoom %ld : hors plage (%ld a %ld), ignore", (long)v, (long)z.mn, (long)z.mx);
             continue;
@@ -793,6 +804,7 @@ static void ZoomMap(Reader& r, IKsControl* ks, const CtlInfo& z) {
         s->Release();
     }
     Watch(false);
+    if (!Mine()) { Out(L"  (fil abandonne apres le gel) carte du zoom interrompue : 0x%08lx", (unsigned long)hr); return; }
     if (FAILED(hr)) Out(L"  ECHEC lecture d'images : 0x%08lx", (unsigned long)hr);
     ULONG ret = 0;
     HRESULT h1 = SetCtl(ks, c, 1, ret);
@@ -875,6 +887,80 @@ static void CopyPnpEvents(ULONGLONG windowMs = 180000) {
     Out(L"  %d evenement(s) en %lu s dans le journal Kernel-PnP, dont %d citant VID_0FD9", total, (unsigned long)(windowMs / 1000), kept);
 }
 
+// Heure UTC en unites de 100 ns (FILETIME).
+static ULONGLONG NowUtc() {
+    FILETIME ft; GetSystemTimeAsFileTime(&ft);
+    return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+static const ULONGLONG k10s = 10ULL * 10000000ULL;
+
+// XML d'un evenement (vide si illisible, *err = code d'erreur).
+static std::wstring RenderXml(EVT_HANDLE ev, DWORD* err) {
+    DWORD used = 0, props = 0;
+    *err = 0;
+    if (EvtRender(nullptr, ev, EvtRenderEventXml, 0, nullptr, &used, &props)) return L"";
+    if ((*err = GetLastError()) != ERROR_INSUFFICIENT_BUFFER) return L"";
+    std::vector<wchar_t> buf(used / sizeof(wchar_t) + 1, 0);
+    if (!EvtRender(nullptr, ev, EvtRenderEventXml, (DWORD)(buf.size() * sizeof(wchar_t)), buf.data(), &used, &props)) {
+        *err = GetLastError(); return L"";
+    }
+    *err = 0;
+    return buf.data();
+}
+
+// Evenements de tous les journaux Windows depuis fromUtc (FILETIME) qui citent VID_0FD9, sans tenir
+// compte de la casse : canal, fournisseur, identifiant, heure, et XML au journal. Les canaux
+// impossibles a ouvrir ou a lire sont seulement comptes.
+static void ScanAllEvents(ULONGLONG fromUtc) {
+    FILETIME ft; ft.dwLowDateTime = (DWORD)fromUtc; ft.dwHighDateTime = (DWORD)(fromUtc >> 32);
+    SYSTEMTIME st{}; FileTimeToSystemTime(&ft, &st);
+    wchar_t xpath[128];
+    _snwprintf(xpath, 127, L"*[System[TimeCreated[@SystemTime>='%04u-%02u-%02uT%02u:%02u:%02u.%03uZ']]]", st.wYear, st.wMonth,
+               st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds);
+    xpath[127] = 0;
+    Out(L"  journaux Windows (tous les canaux) depuis %02u:%02u:%02u UTC...", st.wHour, st.wMinute, st.wSecond);
+    LogOnly(L"  requete %ls", xpath);
+    ULONGLONG t0 = GetTickCount64();
+    EVT_HANDLE en = EvtOpenChannelEnum(nullptr, 0);
+    if (!en) { Out(L"  ECHEC liste des journaux : %ls", ErrText(GetLastError()).c_str()); return; }
+    int channels = 0, failed = 0, events = 0, kept = 0;
+    std::vector<wchar_t> name(512, 0);
+    for (;;) {
+        DWORD used = 0;
+        if (!EvtNextChannelPath(en, (DWORD)name.size(), name.data(), &used)) {
+            DWORD e = GetLastError();
+            if (e == ERROR_INSUFFICIENT_BUFFER && used > name.size()) { name.assign(used, 0); continue; }
+            if (e != ERROR_NO_MORE_ITEMS) Out(L"  liste des journaux interrompue : %ls", ErrText(e).c_str());
+            break;
+        }
+        ++channels;
+        EVT_HANDLE q = EvtQuery(nullptr, name.data(), xpath, EvtQueryChannelPath | EvtQueryForwardDirection);
+        if (!q) { ++failed; continue; }
+        EVT_HANDLE ev[16]; DWORD got = 0;
+        while (EvtNext(q, 16, ev, 30000, 0, &got)) {         // 30 s au plus par lot : un canal bloque est compte en echec
+            for (DWORD i = 0; i < got; ++i) {
+                ++events;
+                DWORD err = 0;
+                std::wstring xml = RenderXml(ev[i], &err);
+                EvtClose(ev[i]);
+                if (xml.empty() || Lower(xml).find(L"vid_0fd9") == std::wstring::npos) continue;
+                ++kept;
+                size_t pv = xml.find(L"<Provider");
+                std::wstring provider = pv == std::wstring::npos ? L"" : XmlAttr(xml.substr(pv), L"Name");
+                Out(L"  %ls | %ls | evenement %ls | %ls UTC", name.data(), provider.c_str(), XmlText(xml, L"EventID").c_str(),
+                    XmlAttr(xml, L"SystemTime").c_str());
+                LogXml(xml);
+            }
+        }
+        DWORD e = GetLastError();
+        if (e != ERROR_NO_MORE_ITEMS) ++failed;            // canal illisible (analytique, debogage...)
+        EvtClose(q);
+    }
+    EvtClose(en);
+    Out(L"  %d canaux, dont %d impossibles a ouvrir ou a lire ; %d evenement(s) dans la fenetre, dont %d citant VID_0FD9 (%.1f s)",
+        channels, failed, events, kept, (GetTickCount64() - t0) / 1000.0);
+}
+
 // --- Reglage pendant un flux --------------------------------------------------------------
 static const wchar_t* kCmdFile = L"C:\\ProgramData\\FacecamVCam\\commande.txt";
 
@@ -908,44 +994,6 @@ static void StreamCommand(const CtlInfo& b) {
     else Out(L"  valeur d'origine inconnue : la luminosite n'est pas remise (a remettre dans le logiciel Elgato)");
     wchar_t a = Ask(L"L'image est-elle devenue plus claire, puis revenue ? (o/n)");
     Out(L"  reponse : %ls", a == L'o' ? L"oui" : a == L'n' ? L"non" : L"ni o ni n");
-}
-
-// FacecamVCam-Verif : commandes, carte du zoom, branchement, reglage pendant un flux.
-static int Verif() {
-    Out(L"=== FacecamVCam-Verif : verifications sur le PC ===");
-    WaitEnter(L"Ferme toute application qui utilise la camera (Camera, Teams, OBS...), puis appuie sur Entree.");
-    CtlInfo info[kNumCtls];
-    std::wstring link = FindLink(L"facecam");
-    if (link.empty()) Out(L"ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?");
-    else {
-        Out(L"Facecam : %ls", link.c_str());
-        Reader r;
-        Watch(true, L"ouverture de la Facecam");
-        HRESULT hr = r.Open(link, true);
-        Watch(false);
-        IKsControl* ks = nullptr;
-        if (SUCCEEDED(hr)) hr = r.src->QueryInterface(IID_IKsControl_, (void**)&ks);
-        if (FAILED(hr)) Out(L"ECHEC ouverture de la Facecam : 0x%08lx", (unsigned long)hr);
-        else {
-            Out(L"\r\n1/4 Commandes de la camera (plage, pas, defaut, 10 lectures)");
-            for (int i = 0; i < kNumCtls; ++i) ProbeCtl(ks, kCtls[i], info[i]);
-            Out(L"\r\n2/4 Carte du zoom");
-            WaitEnter(L"Couvre l'objectif, puis appuie sur Entree.");
-            ZoomMap(r, ks, info[kZoom]);
-            ks->Release();
-        }
-    }                                                       // Facecam liberee avant le debranchement
-    Out(L"\r\n3/4 Branchement");
-    WaitEnter(L"Debranche la Facecam, attends 5 s, rebranche-la, puis appuie sur Entree.");
-    Out(L"  lecture du journal Windows dans 3 s...");
-    Sleep(3000);
-    CopyPnpEvents();
-    Out(L"\r\n4/4 Reglage pendant un flux");
-    for (int i = 0; i < 10 && FindLink(L"facecam").empty(); ++i) Sleep(1000);
-    Install();                                              // redeclare la camera virtuelle (necessaire apres un debranchement)
-    StreamCommand(info[kBright]);
-    Out(L"\r\nVerifications terminees. Resultats dans %ls\\verif.log et zoom-*.bmp.", kDataDir);
-    return 0;
 }
 
 // --- Relance logicielle (FacecamVCam-Relance) ---------------------------------------------
@@ -1050,11 +1098,11 @@ static bool RunPnputil(const std::wstring& inst, DWORD* code) {
 
 // Lance fn dans un fil et attend sa fin, ou un gel signale par la garde : le fil bloque
 // est alors abandonne (il ne pilote plus la garde) et le programme continue.
-static int RunWatched(LPTHREAD_START_ROUTINE fn, bool* frozen) {
+static int RunWatched(LPTHREAD_START_ROUTINE fn, bool* frozen, LPVOID arg = nullptr) {
     *frozen = false;
     ResetEvent(g_freezeEvt);
     DWORD id = 0;
-    HANDLE t = CreateThread(nullptr, 0, fn, nullptr, CREATE_SUSPENDED, &id);
+    HANDLE t = CreateThread(nullptr, 0, fn, arg, CREATE_SUSPENDED, &id);
     if (!t) { Out(L"ECHEC creation d'un fil : %ls", ErrText(GetLastError()).c_str()); return 1; }
     g_owner = id;
     ResumeThread(t);
@@ -1187,6 +1235,183 @@ static int Relance() {
     return ok ? 0 : 3;
 }
 
+// ===================================================================================
+// FacecamVCam-Verif : etapes guidees. Chaque etape qui utilise la Facecam tourne dans un fil
+// surveille ; un gel est traite par un redemarrage logiciel puis une reprise de l'etape.
+// ===================================================================================
+
+struct VerifJob {
+    int (*fn)(VerifJob*) = nullptr;
+    CtlInfo info[kNumCtls];
+};
+
+static DWORD WINAPI VerifJobThread(LPVOID p) {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    VerifJob* j = (VerifJob*)p;
+    int rc = j->fn(j);
+    CoUninitialize();
+    return (DWORD)rc;
+}
+
+static std::wstring SubtypeName(const GUID& g) {
+    if (g == MFVideoFormat_RGB32) return L"RGB32";
+    if (g == MFVideoFormat_ARGB32) return L"ARGB32";
+    if (g == MFVideoFormat_RGB24) return L"RGB24";
+    wchar_t s[16] = {};
+    bool ok = true;
+    for (int i = 0; i < 4; ++i) { char c = (char)((g.Data1 >> (8 * i)) & 0xFF); ok = ok && c >= 32 && c < 127; s[i] = (wchar_t)c; }
+    if (!ok) _snwprintf(s, 15, L"0x%08lx", (unsigned long)g.Data1);
+    return s;
+}
+
+// Etape 0 : formats natifs de la vraie Facecam (tous les flux).
+static int StepNativeTypes(VerifJob*) {
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"  ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?"); return 1; }
+    Watch(true, L"liste des formats natifs");
+    int total = 0; std::wstring per;
+    HRESULT hr;
+    {
+        Reader r;
+        hr = r.Open(link, false);
+        for (DWORD st = 0; SUCCEEDED(hr) && st < 8; ++st) {
+            int n = 0; HRESULT h = S_OK;
+            for (DWORD i = 0; i < 1000; ++i) {
+                IMFMediaType* t = nullptr;
+                h = r.rd->GetNativeMediaType(st, i, &t);
+                Alive();
+                if (FAILED(h)) break;
+                GUID major = GUID_NULL, sub = GUID_NULL; UINT32 w = 0, hh = 0, fn = 0, fd = 0;
+                t->GetGUID(MF_MT_MAJOR_TYPE, &major); t->GetGUID(MF_MT_SUBTYPE, &sub);
+                MFGetAttributeSize(t, MF_MT_FRAME_SIZE, &w, &hh); MFGetAttributeRatio(t, MF_MT_FRAME_RATE, &fn, &fd);
+                LogOnly(L"    flux %lu, type %lu : %ls %ux%u %.2f i/s%ls", (unsigned long)st, (unsigned long)i, SubtypeName(sub).c_str(),
+                        w, hh, fd ? (double)fn / fd : 0.0, major == MFMediaType_Video ? L"" : L" (pas de la video)");
+                t->Release(); ++n;
+            }
+            if (n == 0 && h == MF_E_INVALIDSTREAMNUMBER) break;
+            wchar_t b[48]; _snwprintf(b, 47, L"%lsflux %lu : %d", per.empty() ? L"" : L", ", (unsigned long)st, n); b[47] = 0;
+            per += b; total += n;
+        }
+    }
+    Watch(false);
+    if (FAILED(hr)) { Out(L"  ECHEC ouverture de la Facecam : 0x%08lx", (unsigned long)hr); return 3; }
+    Out(L"  %d format(s) natif(s) (%ls), detail dans verif.log", total, per.c_str());
+    return 0;
+}
+
+// Etape 1 : commandes de la camera.
+static int StepControls(VerifJob* j) {
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"  ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?"); return 1; }
+    Out(L"  Facecam : %ls", link.c_str());
+    Watch(true, L"commandes de la camera");
+    HRESULT hr;
+    {
+        Reader r;
+        hr = r.Open(link, false);
+        IKsControl* ks = nullptr;
+        if (SUCCEEDED(hr)) hr = r.src->QueryInterface(IID_IKsControl_, (void**)&ks);
+        if (SUCCEEDED(hr)) {
+            for (int i = 0; i < kNumCtls; ++i) ProbeCtl(ks, kCtls[i], j->info[i]);
+            ks->Release();
+        }
+    }
+    Watch(false);
+    if (FAILED(hr)) { Out(L"  ECHEC ouverture de la Facecam : 0x%08lx", (unsigned long)hr); return 3; }
+    return 0;
+}
+
+// Etape 2 : carte du zoom (l'objectif est deja couvert).
+static int StepZoomMap(VerifJob* j) {
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"  ECHEC : Facecam (VID 0FD9, PID 0078) introuvable. Est-elle branchee ?"); return 1; }
+    Watch(true, L"ouverture de la Facecam (carte du zoom)");
+    HRESULT hr;
+    {
+        Reader r;
+        hr = r.Open(link, true);
+        IKsControl* ks = nullptr;
+        if (SUCCEEDED(hr)) hr = r.src->QueryInterface(IID_IKsControl_, (void**)&ks);
+        if (SUCCEEDED(hr)) { ZoomMap(r, ks, j->info[kZoom]); ks->Release(); }
+    }
+    Watch(false);
+    if (FAILED(hr)) { Out(L"  ECHEC ouverture de la Facecam : 0x%08lx", (unsigned long)hr); return 3; }
+    return 0;
+}
+
+// Gel reel : redemarrage logiciel de la camera, puis du peripherique USB parent si la Facecam reste
+// gelee (seulement s'il est la Facecam), evenements de chaque redemarrage. Rend true si elle livre
+// de nouveau des images.
+static bool RecoverFreeze() {
+    std::wstring link = FindLink(L"facecam");
+    if (link.empty()) { Out(L"  Facecam introuvable : pas de redemarrage logiciel"); return false; }
+    std::wstring inst = InstanceId(link);
+    std::wstring parent = ParentId(inst);
+    bool parentIsFacecam = !parent.empty() && Lower(parent) != Lower(inst) && Lower(parent).find(L"vid_0fd9") != std::wstring::npos;
+    ULONGLONG from = NowUtc() - k10s;
+    Attempt a = TryRestart(L"A", L"de la camera", inst);
+    Out(L"  GEL REEL puis redemarrage logiciel : %ls, %ls", a.id.c_str(), AttemptText(a).c_str());
+    ScanAllEvents(from);
+    if (a.ok) return true;
+    if (!parentIsFacecam) {
+        Out(L"  pas de redemarrage du parent : %ls", parent.empty() ? L"parent illisible" : L"le parent n'est pas la Facecam (concentrateur USB)");
+        return false;
+    }
+    from = NowUtc() - k10s;
+    Attempt b = TryRestart(L"B", L"du peripherique USB parent", parent);
+    Out(L"  GEL REEL puis redemarrage logiciel : %ls, %ls", b.id.c_str(), AttemptText(b).c_str());
+    ScanAllEvents(from);
+    return b.ok;
+}
+
+// Execute une etape qui utilise la Facecam dans un fil surveille. Gel : redemarrage logiciel puis une
+// seule reprise de l'etape. Facecam toujours gelee (apres les redemarrages ou a la reprise) :
+// debranchement demande, puis l'etape suivante. Les resultats d'une execution abandonnee sont ignores.
+static void RunCameraStep(const wchar_t* label, int (*fn)(VerifJob*), VerifJob& io) {
+    for (int run = 1; run <= 2; ++run) {
+        VerifJob* j = new VerifJob(io);
+        j->fn = fn;
+        bool frozen = false;
+        RunWatched(VerifJobThread, &frozen, j);
+        if (!frozen) { io = *j; delete j; return; }        // un fil gele garde son VerifJob
+        Out(L"  GEL REEL pendant l'etape \"%ls\" (execution %d)", label, run);
+        if (run == 2) break;
+        if (!RecoverFreeze()) break;
+        Out(L"  reprise de l'etape \"%ls\"", label);
+    }
+    Out(L"  La Facecam reste gelee : l'etape \"%ls\" est abandonnee.", label);
+    WaitEnter(L"Debranche la Facecam, attends 5 s, rebranche-la, puis appuie sur Entree.");
+    for (int i = 0; i < 10 && FindLink(L"facecam").empty(); ++i) Sleep(1000);
+}
+
+static int Verif() {
+    Out(L"=== FacecamVCam-Verif : verifications sur le PC ===");
+    WaitEnter(L"Ferme toute application qui utilise la camera (Camera, Teams, OBS...), puis appuie sur Entree.");
+    VerifJob v;
+    Out(L"\r\n0/5 Formats natifs de la Facecam");
+    RunCameraStep(L"formats natifs", StepNativeTypes, v);
+    Out(L"\r\n1/5 Commandes de la camera (plage, pas, defaut, 10 lectures)");
+    RunCameraStep(L"commandes de la camera", StepControls, v);
+    Out(L"\r\n2/5 Carte du zoom");
+    WaitEnter(L"Couvre l'objectif, puis appuie sur Entree.");
+    RunCameraStep(L"carte du zoom", StepZoomMap, v);
+    Out(L"\r\n3/5 Branchement");
+    ULONGLONG from = NowUtc() - k10s;
+    WaitEnter(L"Debranche la Facecam, attends 5 s, rebranche-la, puis appuie sur Entree.");
+    Out(L"  lecture des journaux Windows dans 3 s...");
+    Sleep(3000);
+    ScanAllEvents(from);
+    Out(L"\r\n4/5 Reglage pendant un flux");
+    for (int i = 0; i < 10 && FindLink(L"facecam").empty(); ++i) Sleep(1000);
+    Install();                                              // redeclare la camera virtuelle (necessaire apres un debranchement)
+    StreamCommand(v.info[kBright]);
+    Out(L"\r\n5/5 Teams");
+    WaitEnter(L"Ouvre Teams, Parametres, Appareils, choisis Facecam corrigee et attends que l'apercu s'affiche, puis appuie sur Entree.");
+    WaitEnter(L"Ferme Teams, puis appuie sur Entree.");
+    Out(L"\r\nVerifications terminees. Resultats dans %ls\\verif.log et zoom-*.bmp.", kDataDir);
+    return 0;
+}
+
 int wmain(int argc, wchar_t** argv) {
     std::wstring cmd = argc > 1 ? Lower(argv[1]) : L"";
     // Le meme programme sert aux deux : son nom de fichier choisit l'action au double-clic.
@@ -1200,7 +1425,7 @@ int wmain(int argc, wchar_t** argv) {
     g_interactive = cmd.empty() || cmd == L"installer" || cmd == L"desinstaller" || cmd == L"test" || cmd == L"mesure" ||
                     cmd == L"relance" || cmd == L"verif";
     if (cmd == L"relance" || cmd == L"verif") g_logName = L"verif";
-    g_continueOnFreeze = cmd == L"relance";
+    g_continueOnFreeze = cmd == L"relance" || cmd == L"verif";
     // Double-clic, nom sans mode reconnu (FacecamVCam-Installer5.exe...) : installation complete
     // en administrateur, puis diagnostic.
     if ((cmd.empty() || cmd == L"desinstaller") && !IsElevated())

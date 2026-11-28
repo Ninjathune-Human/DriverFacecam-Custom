@@ -12,7 +12,6 @@
 #include <vector>
 #include <string>
 #include "vcam_decls.h"
-#include "ksalt.h"
 #include "mask.h"
 #include "denoise.h"
 #include "log.h"
@@ -73,6 +72,12 @@ static std::wstring LoadCommand() {
 }
 
 static const GUID kProcAmpSet = {0xC6E13360, 0x30AC, 0x11D0, {0xA1, 0x8C, 0x00, 0xA0, 0xC9, 0x11, 0x89, 0x56}};
+static const GUID kCamCtrlSet = {0xC6E13370, 0x30AC, 0x11D0, {0xA1, 0x8C, 0x00, 0xA0, 0xC9, 0x11, 0x89, 0x56}};
+
+// Formats que le module sait masquer : les seuls annonces aux applications.
+static bool Uncompressed(const GUID& g) {
+    return g == MFVideoFormat_NV12 || g == MFVideoFormat_YUY2 || g == MFVideoFormat_UYVY || g == MFVideoFormat_RGB32;
+}
 
 // Evenement « FacecamVCam-essai » 1 dans le journal Application : le service camera
 // (Service local) peut-il y ecrire ?
@@ -149,6 +154,7 @@ public:
         m_frames = 0; m_startTick = m_cfgTick = GetTickCount64(); m_lastFrameTick = 0; m_active = true;
         m_dn.Reset(); m_force = LoadSmoothing();
         m_cmd = LoadCommand(); m_cmdPending = false;      // une commande deja presente n'est pas rejouee
+        m_zoomTries = 0; m_zoomDone = false;
         Log(L"[flux %lu] lissage temporel : force %d", m_id, m_force);
         Log(L"[flux %lu] format %ls %ux%u, masquage %ls (%zu pixels)", m_id, FourCC(subtype).c_str(), w, h,
             !on ? L"desactive" : m_fmt == PixFmt::Unknown ? L"impossible pour ce format" : L"actif", d.size());
@@ -261,6 +267,7 @@ private:
             }
             PropVariantClear(&v);
             ApplyCommand();                                 // hors du verrou du flux
+            ReadZoom();                                     // idem
         }
         IMFMediaSource* parent = nullptr;
         {
@@ -383,6 +390,31 @@ private:
         parent->Release();
     }
 
+    // Zoom de la camera (la position des pixels chauds en depend), lu sur le fil des images hors du
+    // verrou du flux, a la premiere image livree ; en cas d'echec aux images suivantes, 3 essais au plus.
+    void ReadZoom() {
+        IMFMediaSource* parent = nullptr; int attempt = 0; DWORD frame = 0;
+        {
+            Lock l(m_cs);
+            if (m_zoomDone || m_zoomTries >= 3 || !m_parent || m_frames == 0) return;
+            attempt = ++m_zoomTries; frame = m_frames;
+            parent = m_parent; parent->AddRef();
+        }
+        IKsControl* ks = nullptr;
+        KSPROPERTY_CAMERACONTROL_S p{}; ULONG ret = 0;
+        HRESULT hr = parent->QueryInterface(IID_IKsControl_, (void**)&ks);
+        if (SUCCEEDED(hr)) {
+            p.Property.Set = kCamCtrlSet; p.Property.Id = KSPROPERTY_CAMERACONTROL_ZOOM; p.Property.Flags = KSPROPERTY_TYPE_GET;
+            hr = ks->KsProperty(&p.Property, sizeof p, &p, sizeof p, &ret);
+            ks->Release();
+        }
+        Log(L"[flux %lu] zoom, essai %d/3 (image %lu) : hr=0x%08lx, valeur %ld (propriete et tampon %u o, rendus %lu o)", m_id,
+            attempt, frame, (unsigned long)hr, SUCCEEDED(hr) ? (long)p.Value : 0L, (unsigned)sizeof p, (unsigned long)ret);
+        if (SUCCEEDED(hr)) { Lock l(m_cs); m_zoomDone = true; }
+        else if (attempt >= 3) Log(L"[flux %lu] zoom illisible apres 3 essais : abandon", m_id);
+        parent->Release();
+    }
+
     LONG m_ref = 1;
     CRITICAL_SECTION m_cs;
     IMFMediaSource* m_parent = nullptr;
@@ -397,6 +429,7 @@ private:
     DWORD m_frames = 0; ULONGLONG m_startTick = 0, m_lastFrameTick = 0, m_cfgTick = 0; bool m_active = false;
     TemporalDenoiser m_dn; int m_force = 60;
     std::wstring m_cmd; bool m_cmdPending = false; LONG m_cmdValue = 0;
+    int m_zoomTries = 0; bool m_zoomDone = false;
 };
 
 // ---------------------------------------------------------------------------
@@ -406,6 +439,7 @@ public:
     Source() { InitializeCriticalSection(&m_cs); InterlockedIncrement(&g_objects); }
     ~Source() {
         if (m_wq) MFUnlockWorkQueue(m_wq);
+        SafeRelease(m_pd);
         SafeRelease(m_dev);
         DeleteCriticalSection(&m_cs); InterlockedDecrement(&g_objects);
     }
@@ -431,11 +465,13 @@ public:
         if (SUCCEEDED(hr)) hr = MFAllocateSerialWorkQueue(MFASYNC_CALLBACK_QUEUE_MULTITHREADED, &m_wq);
         IMFPresentationDescriptor* pd = nullptr;
         if (SUCCEEDED(hr)) hr = m_dev->CreatePresentationDescriptor(&pd);
+        if (SUCCEEDED(hr)) BuildFilteredPD(pd);             // m_pd, ou rien : descripteur interne comme avant
+        IMFPresentationDescriptor* adv = m_pd ? m_pd : pd;  // descripteur annonce aux applications
         DWORD count = 0;
-        if (SUCCEEDED(hr)) hr = pd->GetStreamDescriptorCount(&count);
+        if (SUCCEEDED(hr)) hr = adv->GetStreamDescriptorCount(&count);
         for (DWORD i = 0; SUCCEEDED(hr) && i < count; ++i) {
             BOOL sel; IMFStreamDescriptor* sd = nullptr;
-            hr = pd->GetStreamDescriptorByIndex(i, &sel, &sd);
+            hr = adv->GetStreamDescriptorByIndex(i, &sel, &sd);
             if (SUCCEEDED(hr)) {
                 Stream* s = new Stream();
                 hr = s->Initialize(static_cast<IMFMediaSourceEx*>(this), sd, m_wq);
@@ -489,7 +525,8 @@ public:
     }
     STDMETHODIMP CreatePresentationDescriptor(IMFPresentationDescriptor** ppd) override {
         Lock l(m_cs); if (!ppd) return E_POINTER; *ppd = nullptr;
-        HRESULT hr = Check(); return FAILED(hr) ? hr : m_dev->CreatePresentationDescriptor(ppd);
+        HRESULT hr = Check(); if (FAILED(hr)) return hr;
+        return m_pd ? m_pd->Clone(ppd) : m_dev->CreatePresentationDescriptor(ppd);
     }
     STDMETHODIMP Start(IMFPresentationDescriptor* pd, const GUID* tf, const PROPVARIANT* pos) override {
         Lock l(m_cs);
@@ -516,9 +553,15 @@ public:
             }
             sd->Release();
         }
-        LogZoom();
+        // Descripteur filtre : les formats choisis sur le notre sont recopies sur un descripteur interne.
+        IMFPresentationDescriptor* inner = nullptr;
+        if (m_pd) {
+            HRESULT hm = InnerPdFor(pd, &inner);
+            if (FAILED(hm)) Log(L"Start : descripteur interne impossible (hr=0x%08lx)", (unsigned long)hm);
+        }
         ULONGLONG t0 = GetTickCount64();
-        hr = m_dev->Start(pd, tf, pos);
+        hr = m_pd ? (inner ? m_dev->Start(inner, tf, pos) : MF_E_INVALIDREQUEST) : m_dev->Start(pd, tf, pos);
+        SafeRelease(inner);
         Log(L"Start : hr=0x%08lx en %.2f s", (unsigned long)hr, (GetTickCount64() - t0) / 1000.0);
         ReportStartEvent();
         return hr;
@@ -539,6 +582,7 @@ public:
         m_state = State::Shutdown;
         Log(L"Shutdown");
         SafeRelease(m_attrs);
+        SafeRelease(m_pd);
         if (m_queue) { m_queue->Shutdown(); SafeRelease(m_queue); }
         for (Stream* s : m_streams) { s->Shutdown(); s->Release(); }
         m_streams.clear();
@@ -612,26 +656,128 @@ public:
     }
 
 private:
-    // Note le zoom de la camera : la position des pixels chauds en depend.
-    void LogZoom() {
-        static const GUID kCamCtrl = {0xC6E13370, 0x30AC, 0x11D0, {0xA1, 0x8C, 0x00, 0xA0, 0xC9, 0x11, 0x89, 0x56}};
-        IKsControl* ks = nullptr;
-        if (FAILED(m_dev->QueryInterface(IID_IKsControl_, (void**)&ks))) { Log(L"Zoom : IKsControl indisponible"); return; }
-        KSPROPERTY_CAMERACONTROL_S p{}; ULONG ret = 0;
-        p.Property.Set = kCamCtrl; p.Property.Id = KSPROPERTY_CAMERACONTROL_ZOOM; p.Property.Flags = KSPROPERTY_TYPE_GET;
-        HRESULT hr = ks->KsProperty(&p.Property, sizeof p, &p, sizeof p, &ret);
-        if (SUCCEEDED(hr))
-            Log(L"Zoom camera = %ld (GET hr=0x%08lx, propriete et tampon %u o, rendus %lu o)", (long)p.Value,
-                (unsigned long)hr, (unsigned)sizeof p, (unsigned long)ret);
-        else {
-            Log(L"Zoom : lecture impossible 0x%08lx (propriete et tampon %u o, rendus %lu o)", (unsigned long)hr,
-                (unsigned)sizeof p, (unsigned long)ret);
-            LONG v = 0;                                     // trois autres dispositions au plus, sans attente
-            hr = KsGetAlternatives(ks, kCamCtrl, KSPROPERTY_CAMERACONTROL_ZOOM, &v, Log, L"Zoom");
-            if (SUCCEEDED(hr)) Log(L"Zoom camera = %ld (disposition de secours)", (long)v);
-            else Log(L"Zoom : illisible avec toutes les dispositions (dernier hr=0x%08lx)", (unsigned long)hr);
+    // Descripteur neuf pour un flux interne : meme identifiant, memes attributs, formats non compresses
+    // seulement (ordre et attributs des types gardes). Aucun format non compresse : tous, au journal.
+    static HRESULT FilterStream(IMFStreamDescriptor* isd, IMFStreamDescriptor** out) {
+        DWORD id = 0, total = 0;
+        IMFMediaTypeHandler* ih = nullptr;
+        HRESULT hr = isd->GetStreamIdentifier(&id);
+        if (SUCCEEDED(hr)) hr = isd->GetMediaTypeHandler(&ih);
+        if (SUCCEEDED(hr)) hr = ih->GetMediaTypeCount(&total);
+        std::vector<IMFMediaType*> all, keep;
+        for (DWORD k = 0; SUCCEEDED(hr) && k < total; ++k) {
+            IMFMediaType* t = nullptr; IMFMediaType* c = nullptr;
+            hr = ih->GetMediaTypeByIndex(k, &t);
+            if (SUCCEEDED(hr)) hr = MFCreateMediaType(&c);
+            if (SUCCEEDED(hr)) hr = t->CopyAllItems(c);
+            if (SUCCEEDED(hr)) { all.push_back(c); c = nullptr; }
+            SafeRelease(c); SafeRelease(t);
         }
-        ks->Release();
+        for (IMFMediaType* c : all) { GUID sub = GUID_NULL; c->GetGUID(MF_MT_SUBTYPE, &sub); if (Uncompressed(sub)) keep.push_back(c); }
+        bool unfiltered = keep.empty();
+        std::vector<IMFMediaType*>& use = unfiltered ? all : keep;
+        if (SUCCEEDED(hr) && use.empty()) hr = MF_E_INVALIDMEDIATYPE;
+        IMFStreamDescriptor* osd = nullptr; IMFMediaTypeHandler* oh = nullptr;
+        if (SUCCEEDED(hr)) hr = MFCreateStreamDescriptor(id, (DWORD)use.size(), use.data(), &osd);
+        if (SUCCEEDED(hr)) hr = isd->CopyAllItems(osd);
+        if (SUCCEEDED(hr)) hr = osd->GetMediaTypeHandler(&oh);
+        if (SUCCEEDED(hr)) {                                // type courant : celui du flux interne s'il reste, sinon le premier
+            IMFMediaType* cur = nullptr; IMFMediaType* pick = use[0];
+            if (SUCCEEDED(ih->GetCurrentMediaType(&cur))) {
+                for (IMFMediaType* c : use) { DWORD f = 0; if (cur->IsEqual(c, &f) == S_OK) { pick = c; break; } }
+                SafeRelease(cur);
+            }
+            hr = oh->SetCurrentMediaType(pick);
+        }
+        Log(L"[flux %lu] formats : %lu avant filtrage, %lu apres%ls (hr=0x%08lx)", id, total, (unsigned long)use.size(),
+            unfiltered ? L", aucun format non compresse : flux laisse sans filtre" : L"", (unsigned long)hr);
+        for (IMFMediaType* c : all) c->Release();
+        SafeRelease(oh); SafeRelease(ih);
+        if (SUCCEEDED(hr)) *out = osd; else SafeRelease(osd);
+        return hr;
+    }
+
+    // Descripteur annonce aux applications : un descripteur filtre par flux interne, meme selection.
+    // Erreur : m_pd reste vide et le descripteur interne est annonce comme avant.
+    void BuildFilteredPD(IMFPresentationDescriptor* inner) {
+        DWORD n = 0;
+        HRESULT hr = inner->GetStreamDescriptorCount(&n);
+        std::vector<IMFStreamDescriptor*> sds; std::vector<BOOL> sel;
+        for (DWORD i = 0; SUCCEEDED(hr) && i < n; ++i) {
+            BOOL s = FALSE; IMFStreamDescriptor* isd = nullptr; IMFStreamDescriptor* osd = nullptr;
+            hr = inner->GetStreamDescriptorByIndex(i, &s, &isd);
+            if (SUCCEEDED(hr)) hr = FilterStream(isd, &osd);
+            if (SUCCEEDED(hr)) { sds.push_back(osd); sel.push_back(s); }
+            SafeRelease(isd);
+        }
+        IMFPresentationDescriptor* pd = nullptr;
+        if (SUCCEEDED(hr) && sds.empty()) hr = E_UNEXPECTED;
+        if (SUCCEEDED(hr)) hr = MFCreatePresentationDescriptor((DWORD)sds.size(), sds.data(), &pd);
+        if (SUCCEEDED(hr)) hr = inner->CopyAllItems(pd);
+        for (DWORD i = 0; SUCCEEDED(hr) && i < (DWORD)sel.size(); ++i) hr = sel[i] ? pd->SelectStream(i) : pd->DeselectStream(i);
+        for (IMFStreamDescriptor* d : sds) d->Release();
+        if (SUCCEEDED(hr)) { m_pd = pd; Log(L"Descripteur filtre : %lu flux, formats non compresses seulement", n); }
+        else {
+            SafeRelease(pd);
+            Log(L"Descripteur filtre impossible (hr=0x%08lx) : descripteur interne annonce, comme avant", (unsigned long)hr);
+        }
+    }
+
+    // Recopie le format choisi par l'application sur le type interne correspondant.
+    static void SetInnerType(IMFStreamDescriptor* isd, IMFMediaType* cur, DWORD id) {
+        IMFMediaTypeHandler* ih = nullptr; DWORD n = 0;
+        HRESULT hr = isd->GetMediaTypeHandler(&ih);
+        if (SUCCEEDED(hr)) hr = ih->GetMediaTypeCount(&n);
+        IMFMediaType* match = nullptr; DWORD at = 0;
+        const DWORD need = MF_MEDIATYPE_EQUAL_MAJOR_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_TYPES | MF_MEDIATYPE_EQUAL_FORMAT_DATA;
+        for (int pass = 0; SUCCEEDED(hr) && cur && !match && pass < 2; ++pass)     // identique, puis memes donnees de format
+            for (DWORD k = 0; k < n && !match; ++k) {
+                IMFMediaType* t = nullptr; DWORD f = 0;
+                if (FAILED(ih->GetMediaTypeByIndex(k, &t))) continue;
+                HRESULT he = t->IsEqual(cur, &f);
+                if (he == S_OK || (pass == 1 && (f & need) == need)) { match = t; at = k; } else t->Release();
+            }
+        GUID sub = GUID_NULL; UINT32 w = 0, h = 0, fn = 0, fd = 0;
+        if (cur) { cur->GetGUID(MF_MT_SUBTYPE, &sub); MFGetAttributeSize(cur, MF_MT_FRAME_SIZE, &w, &h); MFGetAttributeRatio(cur, MF_MT_FRAME_RATE, &fn, &fd); }
+        if (match) hr = ih->SetCurrentMediaType(match);
+        if (match)
+            Log(L"[flux %lu] format choisi : %ls %ux%u %.2f i/s (type interne %lu), hr=0x%08lx", id, FourCC(sub).c_str(), w, h,
+                fd ? (double)fn / fd : 0.0, at, (unsigned long)hr);
+        else
+            Log(L"[flux %lu] format choisi %ls %ux%u introuvable parmi les types internes (hr=0x%08lx) : type interne par defaut", id,
+                FourCC(sub).c_str(), w, h, (unsigned long)hr);
+        SafeRelease(match); SafeRelease(ih);
+    }
+
+    // Descripteur interne pour Start : meme selection que le notre, formats recopies.
+    HRESULT InnerPdFor(IMFPresentationDescriptor* pd, IMFPresentationDescriptor** out) {
+        IMFPresentationDescriptor* ipd = nullptr;
+        DWORD in = 0, on = 0;
+        HRESULT hr = m_dev->CreatePresentationDescriptor(&ipd);
+        if (SUCCEEDED(hr)) hr = ipd->GetStreamDescriptorCount(&in);
+        if (SUCCEEDED(hr)) hr = pd->GetStreamDescriptorCount(&on);
+        for (DWORD j = 0; SUCCEEDED(hr) && j < in; ++j) {
+            BOOL isel = FALSE; IMFStreamDescriptor* isd = nullptr; DWORD id = 0;
+            if (FAILED(ipd->GetStreamDescriptorByIndex(j, &isel, &isd))) continue;
+            isd->GetStreamIdentifier(&id);
+            BOOL sel = FALSE; IMFMediaType* cur = nullptr;
+            for (DWORD i = 0; i < on; ++i) {
+                BOOL s = FALSE; IMFStreamDescriptor* osd = nullptr; DWORD oid = 0;
+                if (FAILED(pd->GetStreamDescriptorByIndex(i, &s, &osd))) continue;
+                osd->GetStreamIdentifier(&oid);
+                if (oid == id && s) {
+                    sel = TRUE;
+                    IMFMediaTypeHandler* oh = nullptr;
+                    if (SUCCEEDED(osd->GetMediaTypeHandler(&oh))) { oh->GetCurrentMediaType(&cur); oh->Release(); }
+                }
+                osd->Release();
+            }
+            if (sel) { ipd->SelectStream(j); SetInnerType(isd, cur, id); }
+            else ipd->DeselectStream(j);
+            SafeRelease(cur); isd->Release();
+        }
+        if (SUCCEEDED(hr)) *out = ipd; else SafeRelease(ipd);
+        return hr;
     }
 
     HRESULT Check() {
@@ -689,6 +835,7 @@ private:
     IMFMediaEventQueue* m_queue = nullptr;
     IMFAttributes* m_attrs = nullptr;
     IMFMediaSource* m_dev = nullptr;
+    IMFPresentationDescriptor* m_pd = nullptr;           // descripteur filtre (vide : descripteur interne)
     DWORD m_wq = 0;
     AsyncCallback<Source>* m_cb = nullptr;
     std::vector<Stream*> m_streams;
