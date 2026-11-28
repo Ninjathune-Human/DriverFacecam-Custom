@@ -33,7 +33,25 @@
 
 static const wchar_t* g_logName = L"setup";     // « verif » pour les modes verif et relance
 
+// Execution surveillee (RunWatched) : chaque fil recoit un jeton unique, jamais nul et jamais reutilise,
+// range dans sa memoire locale de fil. Le fil principal et la garde ont le jeton 0. Seul le fil dont le
+// jeton est g_runToken (0 : le fil principal) pilote la garde ; un fil abandonne apres un gel garde un
+// jeton perime pour toujours : il ne pilote plus la garde, ne parle plus, et s'arrete des qu'il le peut.
+static DWORD g_tls = TLS_OUT_OF_INDEXES;
+static volatile LONG g_runToken = 0;
+static volatile LONG g_lastToken = 0;
+static LONG MyToken() {
+    if (g_tls == TLS_OUT_OF_INDEXES) return 0;
+    DWORD e = GetLastError();                       // TlsGetValue remet le code d'erreur a zero
+    LONG t = (LONG)(LONG_PTR)TlsGetValue(g_tls);
+    SetLastError(e);
+    return t;
+}
+static bool Mine() { return MyToken() == g_runToken; }
+static bool Stale() { LONG t = MyToken(); return t != 0 && t != g_runToken; }
+
 static void Out(const wchar_t* fmt, ...) {
+    if (Stale()) return;                            // fil abandonne : rien a la console ni au journal
     va_list ap; va_start(ap, fmt);
     wchar_t buf[1024]; _vsnwprintf(buf, 1023, fmt, ap); buf[1023] = 0;
     va_end(ap);
@@ -48,6 +66,7 @@ static void Out(const wchar_t* fmt, ...) {
 
 // Journal seul, sans la console (details trop longs pour l'utilisateur).
 static void LogOnly(const wchar_t* fmt, ...) {
+    if (Stale()) return;
     va_list ap; va_start(ap, fmt); LogTo(g_logName, fmt, ap); va_end(ap);
 }
 
@@ -57,9 +76,6 @@ static const wchar_t* kName = L"Facecam corrig\u00e9e";
 static volatile ULONGLONG g_tick = 0;
 static volatile LONG g_watch = 0;
 static std::wstring g_phase;
-// Fil qui pilote la garde (0 : tous). Un fil abandonne apres un gel n'y touche plus.
-static volatile DWORD g_owner = 0;
-static bool Mine() { return g_owner == 0 || g_owner == GetCurrentThreadId(); }
 static void Alive() { if (Mine()) g_tick = GetTickCount64(); }
 static void Watch(bool on, const std::wstring& phase = L"") {
     if (!Mine()) return;
@@ -82,7 +98,7 @@ static DWORD WINAPI Watchdog(LPVOID) {
         Sleep(250);
         if (g_watch && GetTickCount64() - g_tick > 6000) {
             if (g_continueOnFreeze) {
-                g_owner = MAXDWORD;                     // le fil gele est abandonne des maintenant
+                g_runToken = 0;                         // le fil gele est abandonne des maintenant
                 g_watch = 0;
                 Out(L"GEL : aucune image depuis 6 s (%ls). Gel atteint : le test continue.", g_phase.c_str());
                 SetEvent(g_freezeEvt);
@@ -451,12 +467,12 @@ static int Cycles(const std::wstring& kind, int n) {
             if (SUCCEEDED(hr)) hr = r.Read(30, nullptr);
             if (FAILED(hr)) {
                 Watch(false);
-                Out(L"%lsECHEC au demarrage %d : 0x%08lx", Mine() ? L"" : L"(fil abandonne apres le gel) ", i, (unsigned long)hr);
+                Out(L"ECHEC au demarrage %d : 0x%08lx", i, (unsigned long)hr);
                 return 3;
             }
         }
         Watch(false);
-        Out(L"  %lsdemarrage %d/%d : OK en %.1f s", Mine() ? L"" : L"(fil abandonne apres le gel) ", i, n, (GetTickCount64() - t0) / 1000.0);
+        Out(L"  demarrage %d/%d : OK en %.1f s", i, n, (GetTickCount64() - t0) / 1000.0);
         Sleep(200);
     }
     Out(L"OK : %d demarrages sans gel sur %ls.", n, kind.c_str());
@@ -717,6 +733,7 @@ static void ProbeCtl(IKsControl* ks, const Ctl& c, CtlInfo& o) {
     HRESULT hd = Support(ks, c, KSPROPERTY_TYPE_DEFAULTVALUES, o);
     HRESULT last = S_OK; int retried = 0, retryOk = 0;
     for (int i = 1; i <= 10; ++i) {
+        if (!Mine()) return;                                // fil abandonne apres un gel : il s'arrete
         CtlProp p; ULONG ret = 0;
         HRESULT hr = GetCtl(ks, c, p, ret);
         Alive();
@@ -791,6 +808,7 @@ static void ZoomMap(Reader& r, IKsControl* ks, const CtlInfo& z) {
         IMFSample* s = nullptr;
         hr = ReadFor(r, 1500, &s);                          // attente de 1,5 s en lisant le flux
         if (FAILED(hr)) break;
+        if (!Mine()) { s->Release(); break; }
         CtlProp p; HRESULT hg = GetCtl(ks, c, p, ret);
         LogOnly(L"    zoom %ld : GET hr=0x%08lx, propriete et tampon %u o, rendus %lu o, valeur %ld", (long)v, (unsigned long)hg,
                 (unsigned)sizeof p, (unsigned long)ret, (long)p.Value);
@@ -804,7 +822,7 @@ static void ZoomMap(Reader& r, IKsControl* ks, const CtlInfo& z) {
         s->Release();
     }
     Watch(false);
-    if (!Mine()) { Out(L"  (fil abandonne apres le gel) carte du zoom interrompue : 0x%08lx", (unsigned long)hr); return; }
+    if (!Mine()) return;                                    // fil abandonne : pas de retour au zoom 1
     if (FAILED(hr)) Out(L"  ECHEC lecture d'images : 0x%08lx", (unsigned long)hr);
     ULONG ret = 0;
     HRESULT h1 = SetCtl(ks, c, 1, ret);
@@ -1098,19 +1116,31 @@ static bool RunPnputil(const std::wstring& inst, DWORD* code) {
 
 // Lance fn dans un fil et attend sa fin, ou un gel signale par la garde : le fil bloque
 // est alors abandonne (il ne pilote plus la garde) et le programme continue.
+struct RunStart { LPTHREAD_START_ROUTINE fn; LPVOID arg; LONG token; };
+
+// Debut d'un fil surveille : son jeton dans sa memoire locale de fil, puis la fonction demandee.
+static DWORD WINAPI WatchedThread(LPVOID p) {
+    RunStart rs = *(RunStart*)p;
+    delete (RunStart*)p;
+    if (g_tls != TLS_OUT_OF_INDEXES) TlsSetValue(g_tls, (LPVOID)(LONG_PTR)rs.token);
+    return rs.fn(rs.arg);
+}
+
 static int RunWatched(LPTHREAD_START_ROUTINE fn, bool* frozen, LPVOID arg = nullptr) {
     *frozen = false;
     ResetEvent(g_freezeEvt);
-    DWORD id = 0;
-    HANDLE t = CreateThread(nullptr, 0, fn, arg, CREATE_SUSPENDED, &id);
-    if (!t) { Out(L"ECHEC creation d'un fil : %ls", ErrText(GetLastError()).c_str()); return 1; }
-    g_owner = id;
+    RunStart* rs = new RunStart{fn, arg, InterlockedIncrement(&g_lastToken)};
+    LONG token = rs->token;
+    HANDLE t = CreateThread(nullptr, 0, WatchedThread, rs, CREATE_SUSPENDED, nullptr);
+    if (!t) { delete rs; Out(L"ECHEC creation d'un fil : %ls", ErrText(GetLastError()).c_str()); return 1; }
+    g_runToken = token;
     ResumeThread(t);
     HANDLE hs[2] = {t, g_freezeEvt};
     DWORD w = WaitForMultipleObjects(2, hs, FALSE, INFINITE);
     DWORD rc = 3;
-    if (w == WAIT_OBJECT_0) { GetExitCodeThread(t, &rc); g_owner = 0; }
-    else { *frozen = true; g_abandoned = true; g_owner = MAXDWORD; }
+    if (w == WAIT_OBJECT_0) GetExitCodeThread(t, &rc);
+    else { *frozen = true; g_abandoned = true; }
+    g_runToken = 0; g_watch = 0;                            // ce jeton ne pilotera plus jamais la garde
     CloseHandle(t);
     return (int)rc;
 }
@@ -1141,9 +1171,8 @@ static DWORD WINAPI ReadAfterRestart(LPVOID) {
             HRESULT hr = r.Open(link, false);
             if (SUCCEEDED(hr)) hr = r.Read(60, nullptr);
             double secs = (GetTickCount64() - t0) / 1000.0;
-            const wchar_t* pre = Mine() ? L"" : L"(fil abandonne d'un essai precedent) ";
-            if (SUCCEEDED(hr)) Out(L"  %ls60 images lues en %.1f s", pre, secs);
-            else { Out(L"  %lsECHEC lecture apres le redemarrage : 0x%08lx", pre, (unsigned long)hr); rc = 3; }
+            if (SUCCEEDED(hr)) Out(L"  60 images lues en %.1f s", secs);
+            else { Out(L"  ECHEC lecture apres le redemarrage : 0x%08lx", (unsigned long)hr); rc = 3; }
             if (Mine()) { g_readHr = hr; g_readSecs = secs; }
         }
         Watch(false);
@@ -1274,9 +1303,9 @@ static int StepNativeTypes(VerifJob*) {
     {
         Reader r;
         hr = r.Open(link, false);
-        for (DWORD st = 0; SUCCEEDED(hr) && st < 8; ++st) {
+        for (DWORD st = 0; SUCCEEDED(hr) && st < 8 && Mine(); ++st) {          // fil abandonne : arret
             int n = 0; HRESULT h = S_OK;
-            for (DWORD i = 0; i < 1000; ++i) {
+            for (DWORD i = 0; i < 1000 && Mine(); ++i) {
                 IMFMediaType* t = nullptr;
                 h = r.rd->GetNativeMediaType(st, i, &t);
                 Alive();
@@ -1312,7 +1341,7 @@ static int StepControls(VerifJob* j) {
         IKsControl* ks = nullptr;
         if (SUCCEEDED(hr)) hr = r.src->QueryInterface(IID_IKsControl_, (void**)&ks);
         if (SUCCEEDED(hr)) {
-            for (int i = 0; i < kNumCtls; ++i) ProbeCtl(ks, kCtls[i], j->info[i]);
+            for (int i = 0; i < kNumCtls && Mine(); ++i) ProbeCtl(ks, kCtls[i], j->info[i]);    // fil abandonne : arret
             ks->Release();
         }
     }
@@ -1435,6 +1464,7 @@ int wmain(int argc, wchar_t** argv) {
     if ((cmd == L"relance" || cmd == L"verif") && !IsElevated()) return RelaunchElevated(cmd.c_str());
     CreateDirectoryW(kDataDir, nullptr);
     g_freezeEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_tls = TlsAlloc();
     CreateThread(nullptr, 0, Watchdog, nullptr, 0, nullptr);
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MFStartup(MF_VERSION, MFSTARTUP_FULL);
