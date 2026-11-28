@@ -32,8 +32,8 @@ for /f "usebackq tokens=1*" %%a in ("tests\pure.list") do (
     if errorlevel 1 exit /b 1
 )
 
-rem Tests des modules Windows (donnees, journal, commandes UVC), dans un dossier temporaire
-set "WIN_SRC=donnees.c journal.c uvc.c reglages.c echange.c json.c instpur.c"
+rem Tests des modules Windows (donnees, journal, commandes UVC, fichiers par poignee), dans un dossier temporaire
+set "WIN_SRC=donnees.c journal.c uvc.c reglages.c echange.c json.c instpur.c poignee.c"
 cl %CFLAGS% tests\test_win.c %WIN_SRC% /Fe:tests\bin\test_win.exe /Fo:tests\bin\ /link advapi32.lib
 if errorlevel 1 exit /b 1
 tests\bin\test_win.exe
@@ -73,7 +73,7 @@ if exist obj\exe rmdir /s /q obj\exe
 mkdir obj\exe
 rc /nologo /DAPP_VERSION=\"%APP_VERSION%\" /DAPP_VERSION_NUM=%APP_VERSION_NUM% /fo obj\exe\DriverFacecam.res DriverFacecam.rc
 if errorlevel 1 exit /b 1
-set "APP_SRC=DriverFacecam.c install.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c"
+set "APP_SRC=DriverFacecam.c install.c poignee.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c"
 set "APP_LIBS=user32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib mfuuid.lib taskschd.lib setupapi.lib advapi32.lib"
 cl %CFLAGS% /O1 /MT /DAPP_VERSION=\"%APP_VERSION%\" %APP_SRC% obj\exe\DriverFacecam.res /Fe:DriverFacecam.exe /Fo:obj\exe\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS %APP_LIBS%
 if errorlevel 1 exit /b 1

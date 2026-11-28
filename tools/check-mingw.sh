@@ -14,7 +14,7 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 # Modules Windows et colle C++ : compilation seule
-for f in journal.c donnees.c uvc.c tests/test_win.c instpur.c mfsys.c facecam.c vcamreg.c install.c DriverFacecam.c; do
+for f in journal.c donnees.c uvc.c tests/test_win.c instpur.c poignee.c mfsys.c facecam.c vcamreg.c install.c DriverFacecam.c; do
     $CC $CFLAGS -c "$f" -o "$OUT/check.o"
     echo "mingw OK : $f"
 done
@@ -48,5 +48,5 @@ for d in $DEPS; do
 done
 
 # Tests Windows : edition de liens seulement
-$CC $CFLAGS tests/test_win.c donnees.c journal.c uvc.c reglages.c echange.c json.c instpur.c -o "$OUT/test_win.exe" -ladvapi32
+$CC $CFLAGS tests/test_win.c donnees.c journal.c uvc.c reglages.c echange.c json.c instpur.c poignee.c -o "$OUT/test_win.exe" -ladvapi32
 echo "mingw OK : tests/test_win.exe lie"

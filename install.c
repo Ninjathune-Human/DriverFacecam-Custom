@@ -33,6 +33,7 @@
 #include "install.h"
 #include "instpur.h"
 #include "journal.h"
+#include "poignee.h"
 #include "vcamreg.h"
 #include "version.h"
 
@@ -59,19 +60,11 @@
 #define VALEUR_RELANCE L"DerniereRelance"
 #define SDDL_CLE_DRIVER L"O:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)"
 #define JOURNAL_TEXTE L"C:\\ProgramData\\DriverFacecam\\journal.log"
-#define REFUS_DOSSIER ERROR_BAD_PATHNAME  /* garder_dossier : jonction ou fichier a la place du dossier */
 
 #define RES_DLL 102
 #define RES_PIXELS 103
 
-/* FileDispositionInfoEx (Windows 10 1607) et ses drapeaux, declares ici : un seul chemin pour MinGW et MSVC */
-#define INFO_DISPOSITION_EX ((FILE_INFO_BY_HANDLE_CLASS)21)
-#define DISPO_SUPPRIMER 0x1
-#define DISPO_POSIX 0x2                 /* le nom disparait aussitot, meme si le fichier reste ouvert ailleurs */
-#define DISPO_SANS_LECTURE_SEULE 0x10
-typedef struct {
-    DWORD drapeaux;
-} dispo_ex;
+/* FileDispositionInfo, declare ici : un seul chemin pour MinGW et MSVC */
 typedef struct {
     BOOLEAN supprimer;
 } dispo;
@@ -163,12 +156,6 @@ static void evenement(WORD type, DWORD id, const wchar_t *fmt, ...)
     chaines[0] = texte;
     ReportEventW(h, type, 0, id, NULL, 1, 0, chaines, NULL);
     DeregisterEventSource(h);
-}
-
-static int en_usage(DWORD e)
-{
-    return e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED || e == ERROR_LOCK_VIOLATION
-        || e == ERROR_USER_MAPPED_FILE;
 }
 
 static int chemin_exe(wchar_t *p, size_t cap)
@@ -288,41 +275,7 @@ int inst_lancer(const wchar_t *exe, const wchar_t *args, DWORD attente_ms, DWORD
     return 0;
 }
 
-/* --- Fichiers par poignee ----------------------------------------------------------------------------- */
-
-/* Garde d'un dossier pendant une operation precise (droits, suppressions) : poignee qui liste le dossier (acces de
-   lecture, donc soumis au partage), partagee en lecture seulement, sans suivre de point de reanalyse : tant qu'elle
-   reste ouverte, personne ne peut renommer ni supprimer le dossier. Elle n'empeche pas d'en faire une jonction
-   s'il est vide (FSCTL_SET_REPARSE_POINT avec le seul droit d'ecrire ses attributs) : aucune ecriture n'est donc
-   faite par chemin dans un dossier modifiable par les utilisateurs, chaque fichier y est ouvert sans suivre de lien
-   et son chemin final verifie. Une jonction ou un fichier a la place du dossier est refuse (REFUS_DOSSIER).
-   plus : droits en plus (securite du dossier). A lacher avant toute attente ou boite de message. */
-static HANDLE garder_dossier(const wchar_t *dossier, DWORD plus)
-{
-    BY_HANDLE_FILE_INFORMATION i;
-    HANDLE h = CreateFileW(dossier, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE | plus, FILE_SHARE_READ,
-                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) return h;
-    if (!GetFileInformationByHandle(h, &i) || (i.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)
-        || !(i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        CloseHandle(h);
-        SetLastError(REFUS_DOSSIER);
-        return INVALID_HANDLE_VALUE;
-    }
-    return h;
-}
-
-static void lacher_dossier(HANDLE h)
-{
-    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
-}
-
-/* Chemin final (\\?\C:\...) de la poignee. 0, ou -1. */
-static int chemin_final(HANDLE h, wchar_t *out, DWORD cap)
-{
-    const DWORD n = GetFinalPathNameByHandleW(h, out, cap, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
-    return n > 0 && n < cap ? 0 : -1;
-}
+/* --- Fichiers par poignee (garde, suppression et renommage : poignee.c) ------------------------------- */
 
 static void liberer_noms(wchar_t **noms, size_t n)
 {
@@ -371,75 +324,6 @@ static wchar_t **lister(HANDLE garde, size_t *n)
     return noms;
 }
 
-/* Supprime le fichier de la poignee (ouverte avec DELETE) : suppression POSIX, lecture seule ignoree ; a defaut
-   (systeme de fichiers sans FileDispositionInfoEx), suppression classique. */
-static BOOL disposer(HANDLE h)
-{
-    dispo_ex x;
-    dispo d;
-    DWORD e;
-    x.drapeaux = DISPO_SUPPRIMER | DISPO_POSIX | DISPO_SANS_LECTURE_SEULE;
-    if (SetFileInformationByHandle(h, INFO_DISPOSITION_EX, &x, sizeof x)) return TRUE;
-    e = GetLastError();
-    if (e != ERROR_INVALID_PARAMETER && e != ERROR_NOT_SUPPORTED && e != ERROR_INVALID_FUNCTION) return FALSE;
-    d.supprimer = TRUE;
-    return SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof d);
-}
-
-/* Renomme le fichier ou le dossier de la poignee (ouverte avec DELETE) dans son propre dossier : nom simple. */
-static BOOL renommer(HANDLE h, const wchar_t *nom)
-{
-    const size_t n = wcslen(nom);
-    const size_t taille = sizeof(FILE_RENAME_INFO) + n * sizeof(wchar_t);
-    FILE_RENAME_INFO *r = (FILE_RENAME_INFO *)calloc(1, taille);
-    BOOL ok;
-    if (!r) return FALSE;
-    r->FileNameLength = (DWORD)(n * sizeof(wchar_t));
-    memcpy(r->FileName, nom, n * sizeof(wchar_t));
-    ok = SetFileInformationByHandle(h, FileRenameInfo, r, (DWORD)taille);
-    free(r);
-    return ok;
-}
-
-/* Supprime nom, fichier du dossier garde dont le chemin final est final_dossier : ouvert sans suivre de lien,
-   verifie directement dans ce dossier, supprime par sa poignee. report (Program Files seulement) : un fichier
-   utilise (exe en cours, DLL chargee) est renomme a cote en « .supprime » puis supprime au prochain redemarrage ;
-   son nom est libre aussitot, une reinstallation avant le redemarrage n'est pas effacee. 0 supprime ou absent,
-   1 au redemarrage, 2 laisse (utilise), -1 refuse ou echec. */
-static int supprimer_dans(const wchar_t *dossier, const wchar_t *final_dossier, const wchar_t *nom, int report)
-{
-    static unsigned compteur = 0;
-    wchar_t chemin[CHEMIN_MAX], final[CHEMIN_MAX], autre[CHEMIN_MAX];
-    BY_HANDLE_FILE_INFORMATION i;
-    HANDLE h;
-    DWORD e;
-    int rc;
-    if (swprintf(chemin, CHEMIN_MAX, L"%ls\\%ls", dossier, nom) < 0) return -1;
-    h = CreateFileW(chemin, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                    FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) {
-        e = GetLastError();
-        if (e == ERROR_FILE_NOT_FOUND) return 0;
-        return en_usage(e) ? 2 : -1;
-    }
-    if (chemin_final(h, final, CHEMIN_MAX) != 0 || !GetFileInformationByHandle(h, &i)
-        || (i.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !ip_directement_sous(final_dossier, final)) {
-        CloseHandle(h);
-        return -1;
-    }
-    if (disposer(h)) rc = 0;
-    else if (!report) rc = 2;
-    else if (swprintf(autre, CHEMIN_MAX, L"%ls.%lu-%u.supprime", nom, (unsigned long)GetCurrentProcessId(),
-                      ++compteur) > 0
-             && renommer(h, autre) && swprintf(chemin, CHEMIN_MAX, L"%ls\\%ls", dossier, autre) > 0
-             && MoveFileExW(chemin, NULL, MOVEFILE_DELAY_UNTIL_REBOOT))
-        rc = 1;
-    else rc = -1;
-    CloseHandle(h);
-    return rc;
-}
-
 /* Supprime le dossier s'il est vide, par une poignee qui ne suit pas de lien : une jonction a sa place est
    supprimee elle-meme (le lien, jamais sa cible). 0, ou -1. */
 static int supprimer_dossier_vide(const wchar_t *dossier)
@@ -459,7 +343,7 @@ static int supprimer_dossier_vide(const wchar_t *dossier)
     return rc;
 }
 
-/* Ligne du journal d'un fichier traite par vider_dossier (r : code de supprimer_dans). */
+/* Ligne du journal d'un fichier traite par vider_dossier (r : code de pg_supprimer_dans). */
 static void noter_suppression(const wchar_t *dossier, const wchar_t *nom, int r)
 {
     char a[CHEMIN_MAX * 3], b[CHEMIN_MAX * 3];
@@ -468,15 +352,15 @@ static void noter_suppression(const wchar_t *dossier, const wchar_t *nom, int r)
               : r == 2 ? "utilisé, laissé" : "refusé ou impossible à supprimer");
 }
 
-/* Un essai de supprimer_dans, le dossier garde le temps de cet essai seulement. */
+/* Un essai de pg_supprimer_dans, le dossier garde le temps de cet essai seulement. */
 static int supprimer_seul(const wchar_t *dossier, const wchar_t *nom, int report)
 {
     wchar_t final[CHEMIN_MAX];
     int r = -1;
-    HANDLE garde = garder_dossier(dossier, 0);
+    HANDLE garde = pg_garder_dossier(dossier, 0);
     if (garde == INVALID_HANDLE_VALUE) return -1;
-    if (chemin_final(garde, final, CHEMIN_MAX) == 0) r = supprimer_dans(dossier, final, nom, report);
-    lacher_dossier(garde);
+    if (pg_chemin_final(garde, final, CHEMIN_MAX) == 0) r = pg_supprimer_dans(dossier, final, nom, report);
+    pg_lacher_dossier(garde);
     return r;
 }
 
@@ -484,7 +368,7 @@ static void arreter_camera(void);
 
 /* Desinstallation, FacecamVCam.dll chargee par le service camera (garde du dossier lachee) : arret de
    FrameServerMonitor puis FrameServer, comme a l'installation, puis suppression normale retentee 5 s au plus ;
-   la mise de cote jusqu'au redemarrage (report) reste le dernier recours. Rend le code de supprimer_dans. */
+   la mise de cote jusqu'au redemarrage (report) reste le dernier recours. Rend le code de pg_supprimer_dans. */
 static int supprimer_dll_chargee(const wchar_t *dossier, const wchar_t *nom, int report)
 {
     int r = 2, i;
@@ -518,16 +402,16 @@ static int vider_dossier(const wchar_t *dossier, int (*filtre)(const wchar_t *no
     size_t n = 0, i;
     const int report = options & VD_REPORT;
     int traites = 0, reportes = 0;
-    HANDLE garde = garder_dossier(dossier, 0);
+    HANDLE garde = pg_garder_dossier(dossier, 0);
     dll[0] = 0;
     if (garde == INVALID_HANDLE_VALUE) {
-        if (GetLastError() == REFUS_DOSSIER)                   /* jonction : le lien est supprime, pas sa cible */
+        if (GetLastError() == PG_REFUS_DOSSIER)                   /* jonction : le lien est supprime, pas sa cible */
             jr_ecrire(ORIGINE, "  %s : jonction ou fichier, %s", u8(dossier, a, sizeof a),
                       supprimer_dossier_vide(dossier) == 0 ? "lien supprimé" : "laissé tel quel");
         return -1;
     }
-    if (chemin_final(garde, final, CHEMIN_MAX) != 0) {
-        lacher_dossier(garde);
+    if (pg_chemin_final(garde, final, CHEMIN_MAX) != 0) {
+        pg_lacher_dossier(garde);
         return -1;
     }
     noms = lister(garde, &n);
@@ -540,14 +424,14 @@ static int vider_dossier(const wchar_t *dossier, int (*filtre)(const wchar_t *no
         if (filtre && !filtre(noms[i])) continue;
         traites++;
         if ((options & VD_CAMERA) && ip_dll_module(noms[i])) {
-            r = supprimer_dans(dossier, final, noms[i], 0);
+            r = pg_supprimer_dans(dossier, final, noms[i], 0);
             if (r == 2 && copie(dll, 32, noms[i]) == 0) continue;     /* utilisee : reprise apres la garde */
-        } else r = supprimer_dans(dossier, final, noms[i], report);
+        } else r = pg_supprimer_dans(dossier, final, noms[i], report);
         if (r == 1) reportes++;
         noter_suppression(dossier, noms[i], r);
     }
     liberer_noms(noms, n);
-    lacher_dossier(garde);
+    pg_lacher_dossier(garde);
     if (dll[0]) {
         const int r = supprimer_dll_chargee(dossier, dll, report);
         if (r == 1) reportes++;
@@ -589,7 +473,7 @@ static DWORD ecrire_fichier(const wchar_t *chemin, const void *data, DWORD n, DW
     if (h == INVALID_HANDLE_VALUE) return GetLastError();
     if (!WriteFile(h, data, n, &w, NULL)) e = GetLastError();
     else if (w != n) e = ERROR_WRITE_FAULT;
-    if (e) disposer(h);
+    if (e) pg_disposer(h);
     if (!CloseHandle(h) && !e) e = GetLastError();
     return e;
 }
@@ -687,28 +571,6 @@ static int droits_identiques(HANDLE h, PSID proprietaire, const ACL *dacl)
     return ok;
 }
 
-/* Renomme a cote, par une poignee qui ne suit pas de lien, ce qui occupe la place de dossier (dossier d'un autre
-   proprietaire, jonction ou fichier) : <base>.ancien-<horodatage>, nom rendu dans nom. 0, ou le code. */
-static DWORD mettre_de_cote(const wchar_t *dossier, const wchar_t *base, wchar_t *nom, size_t cap)
-{
-    SYSTEMTIME t;
-    HANDLE h;
-    DWORD e = 0;
-    GetLocalTime(&t);
-    if (ip_nom_ancien(nom, cap, base, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond) != 0)
-        return ERROR_BUFFER_OVERFLOW;
-    h = CreateFileW(dossier, DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
-                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (h == INVALID_HANDLE_VALUE) e = GetLastError();
-    else {
-        if (!renommer(h, nom)) e = GetLastError();
-        CloseHandle(h);
-    }
-    if (e) nom[0] = 0;
-    return e;
-}
-
 /* Prepare dossier avec les droits sddl (proprietaire Administrateurs, DACL protegee) :
    - absent : cree avec ces droits (CreateDirectoryW et son descripteur : rien n'est herite de ProgramData) ;
    - present, a Administrateurs ou a SYSTEM : droits et proprietaire reposes par la poignee de garde
@@ -746,12 +608,12 @@ static DWORD preparer_dossier(const wchar_t *dossier, const wchar_t *sddl, const
         }
         e = GetLastError();
         if (e != ERROR_ALREADY_EXISTS) break;
-        garde = garder_dossier(dossier, droits);
+        garde = pg_garder_dossier(dossier, droits);
         if (garde == INVALID_HANDLE_VALUE) {
             /* jonction ou fichier, ou dossier dont les droits refusent les administrateurs : mis de cote (le
                renommage passe par le droit de suppression des administrateurs sur le dossier parent) */
             e = GetLastError();
-            if (e != REFUS_DOSSIER && e != ERROR_ACCESS_DENIED) break;
+            if (e != PG_REFUS_DOSSIER && e != ERROR_ACCESS_DENIED) break;
         } else if (proprietaire_sur(garde)) {
             e = droits_identiques(garde, proprietaire, dacl)
                     ? 0
@@ -759,14 +621,14 @@ static DWORD preparer_dossier(const wchar_t *dossier, const wchar_t *sddl, const
                                       OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION
                                           | PROTECTED_DACL_SECURITY_INFORMATION,
                                       proprietaire, NULL, dacl, NULL);
-            lacher_dossier(garde);
+            pg_lacher_dossier(garde);
             break;
-        } else lacher_dossier(garde);
+        } else pg_lacher_dossier(garde);
         if (essai > 0) {                                           /* recree aussitot par quelqu'un d'autre */
             e = ERROR_ACCESS_DENIED;
             break;
         }
-        e = mettre_de_cote(dossier, base, ancien, cap);
+        e = pg_mettre_de_cote(dossier, base, ancien, cap);
         if (e) break;
     }
     LocalFree(sd);
@@ -1122,11 +984,11 @@ static DWORD copier_exe(const wchar_t *source)
     if (e) return e;
     for (i = 0; i <= 40; i++) {
         e = ecrire_fichier(INST_EXE, data, n, CREATE_ALWAYS);
-        if (!en_usage(e)) break;
+        if (!pg_en_usage(e)) break;
         if (i == 0) jr_ecrire(ORIGINE, "  ancien DriverFacecam.exe encore utilisé : attente (10 s au plus)");
         if (i < 40) Sleep(250);
     }
-    if (en_usage(e)) {
+    if (pg_en_usage(e)) {
         jr_ecrire(ORIGINE, "  ancien DriverFacecam.exe toujours utilisé : mis de côté jusqu'au redémarrage");
         e = supprimer_fichier(INST_EXE) >= 0 ? ecrire_fichier(INST_EXE, data, n, CREATE_ALWAYS) : GetLastError();
     }
@@ -1144,10 +1006,10 @@ static int dll_mise_de_cote(wchar_t *nom, size_t cap)
     wchar_t **noms;
     size_t n = 0, i;
     int trouve = 0;
-    HANDLE garde = garder_dossier(INST_DIR, 0);
+    HANDLE garde = pg_garder_dossier(INST_DIR, 0);
     if (garde == INVALID_HANDLE_VALUE) return 0;
     noms = lister(garde, &n);
-    lacher_dossier(garde);
+    pg_lacher_dossier(garde);
     for (i = 0; i < n && !trouve; i++) {
         if (ip_dll_mise_de_cote(noms[i])) {
             trouve = 1;
@@ -1175,12 +1037,12 @@ static DWORD extraire_dll(void)
         arreter_camera();
     }
     e = ecrire_fichier(INST_DLL, data, n, CREATE_ALWAYS);
-    if (!en_usage(e)) return e;
+    if (!pg_en_usage(e)) return e;
     jr_ecrire(ORIGINE, "  FacecamVCam.dll utilisée (erreur %lu) : arrêt du service caméra", (unsigned long)e);
     arreter_camera();
     for (i = 0; i < 20; i++) {
         e = ecrire_fichier(INST_DLL, data, n, CREATE_ALWAYS);
-        if (!en_usage(e)) return e;
+        if (!pg_en_usage(e)) return e;
         Sleep(250);
     }
     jr_ecrire(ORIGINE, "  FacecamVCam.dll toujours utilisée : mise de côté jusqu'au redémarrage");

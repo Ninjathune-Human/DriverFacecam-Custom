@@ -57,7 +57,7 @@ EOF
 (cd "$RC" && $WINDRES -I. DriverFacecam.rc -O coff -o ../obj/exe/DriverFacecam.res.o)
 
 # 3. DriverFacecam.exe : runtime statique, optimise en taille (comme /O1 de MSVC)
-EXE_C="DriverFacecam.c install.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c"
+EXE_C="DriverFacecam.c install.c poignee.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c"
 EXE_OBJS="$OBJ/exe/DriverFacecam.res.o"
 for f in $EXE_C; do
     o="$OBJ/exe/$(basename "$f" .c).o"
