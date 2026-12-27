@@ -210,6 +210,9 @@ static void test_messages_divers(void)
           && a.vue == 0);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742,\"vue\":680}"), T0, &a) == 0 && a.hauteur == 742
           && a.vue == 680);
+    CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742,\"vue\":0}"), T0, &a) == 0 && a.type == UA_RIEN);
+    CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742,\"vue\":-3}"), T0, &a) == 0 && a.type == UA_RIEN);
+    CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742,\"vue\":\"x\"}"), T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":99999}"), T0, &a) == 0 && a.hauteur == 4000);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":-5}"), T0, &a) == 0 && a.hauteur == 200);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\"}"), T0, &a) == 0 && a.type == UA_RIEN);

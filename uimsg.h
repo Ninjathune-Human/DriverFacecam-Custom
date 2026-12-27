@@ -66,7 +66,7 @@ typedef enum { UA_RIEN, UA_REGLAGES, UA_COMMANDE, UA_MAJ, UA_RECHERCHER, UA_HAUT
 
 /* lecteur a 1 : ouvrir « Facecam corrigee » avant d'ecrire la commande, car aucun flux n'est frais. */
 /* hauteur, vue : UA_HAUTEUR, hauteur du contenu de la page et hauteur visible actuelle (window.innerHeight), en
-   px CSS (200 a 4000 ; vue 0 si absente). Leur rapport donne la hauteur voulue sans dependre de l'echelle. */
+   px CSS (hauteur 200 a 4000 ; vue 0 si absente, message ignore si vue est nulle, negative ou non numerique). Leur rapport donne la hauteur voulue sans dependre de l'echelle. */
 typedef struct { ua_type type; commande cmd; int lecteur; int hauteur; int vue; } um_action;
 
 /* Modele vide : reglages par defaut, relance 1, aucune operation. version peut etre NULL. */

@@ -384,19 +384,23 @@ def hauteur_fenetre(browser, echelle=1, marge=0):
     page.wait_for_selector("#proposer")
     nom = f"echelle {echelle}, marge {marge}"
 
-    def hote():
-        """Applique les messages en attente comme ui_hauteur ; rend le nombre de passes."""
-        passes = 0
-        for _ in range(5):
+    def hote(minimum=0):
+        """Applique les messages en attente comme ui_hauteur (borne basse minimum, comme ptMinTrackSize) ; rend le
+        nombre de messages recus."""
+        recus = 0
+        for _ in range(6):
             page.wait_for_timeout(150)
             msgs = page.evaluate("window.__hauteurs.splice(0)")
             if not msgs:
                 break
+            recus += len(msgs)
             m = msgs[-1]
             vue = page.viewport_size["height"]
-            page.set_viewport_size({"width": 480, "height": -(-vue * m["px"] // m["vue"])})
-            passes += 1
-        return passes
+            voulue = max(minimum, -(-vue * m["px"] // m["vue"]))
+            if voulue != vue:
+                page.set_viewport_size({"width": 480, "height": voulue})
+        page.wait_for_timeout(600)                       # la seconde passe a expire
+        return recus + len(page.evaluate("window.__hauteurs.splice(0)"))
 
     def sans_ascenseur():
         return page.evaluate("(() => { const m = document.querySelector('main'); return m.scrollHeight <= m.clientHeight; })()")
@@ -405,6 +409,14 @@ def hauteur_fenetre(browser, echelle=1, marge=0):
     check(1 <= passes <= 2 and sans_ascenseur(), f"{nom} : aucun ascenseur apres {passes} passe(s)")
     h = page.viewport_size["height"]
     check(h > 500, f"{nom} : fenetre agrandie ({h})")
+    # redimensionnement a la main : jamais defait
+    for autre in (h + 150, h - 100):
+        page.set_viewport_size({"width": 480, "height": autre})
+        page.wait_for_timeout(700)
+        check(page.evaluate("window.__hauteurs.splice(0)") == [], f"{nom} : redimensionnement a la main garde ({autre})")
+    page.set_viewport_size({"width": 480, "height": h})
+    page.wait_for_timeout(200)
+    page.evaluate("window.__hauteurs.splice(0)")
     page.evaluate("m => window.__recv(m)", etat(maj=MAJ))
     hote()
     check(sans_ascenseur() and page.viewport_size["height"] > h, f"{nom} : ligne de mise a jour sans ascenseur")
@@ -412,6 +424,13 @@ def hauteur_fenetre(browser, echelle=1, marge=0):
     page.click("[aria-controls=section-image]")
     hote()
     check(page.viewport_size["height"] < plus, f"{nom} : section repliee, fenetre plus basse")
+    # hauteur bornee par l'hote (minimum 560) : deux messages au plus, puis plus rien, meme apres un agrandissement
+    page.click("[aria-controls=section-correction]")
+    recus = hote(minimum=560)
+    check(1 <= recus <= 2 and page.viewport_size["height"] == 560, f"{nom} : hauteur bornee, {recus} message(s)")
+    page.set_viewport_size({"width": 480, "height": 700})
+    page.wait_for_timeout(700)
+    check(page.evaluate("window.__hauteurs.splice(0)") == [], f"{nom} : hauteur bornee, aucune boucle")
     check(page.evaluate("window.__sent").count({"t": "hauteur"}) == 0, "hauteur hors de la liste des envois")
     ctx.close()
     return errors

@@ -476,30 +476,40 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   }
 
   /* Hauteur du contenu (en-tete, bas reel des sections marges comprises, pied) et hauteur visible : la fenetre
-     s'y ajuste et s'ouvre sans ascenseur. Envoyee au chargement et a chaque changement (section repliee, ligne de
-     mise a jour, message), puis encore une fois apres l'ajustement s'il reste un ecart. La mesure ne depend pas
-     de la hauteur actuelle de main. */
+     s'y ajuste et s'ouvre sans ascenseur. Envoyee seulement quand la hauteur du contenu change (chargement,
+     section repliee, ligne de mise a jour, message), puis une seconde fois au plus si l'ajustement laisse un ecart :
+     un redimensionnement a la main n'est jamais defait, une hauteur bornee par l'hote ne boucle pas. La mesure ne
+     depend pas de la hauteur actuelle de main. */
   const zone = document.querySelector("main"), cs = getComputedStyle(zone);
-  let envoi = "", ajustement = false;
-  function hauteur() {
+  let envoyee = 0, suivi = 0;
+  function contenu() {
     const haut = zone.getBoundingClientRect().top;
     let bas = parseFloat(cs.paddingTop);
     for (const e of zone.children) {
       const r = e.getBoundingClientRect();
       if (r.height) bas = Math.max(bas, r.bottom + parseFloat(getComputedStyle(e).marginBottom) - haut + zone.scrollTop);
     }
-    const h = Math.ceil(document.querySelector("header").getBoundingClientRect().height + bas
+    return Math.ceil(document.querySelector("header").getBoundingClientRect().height + bas
       + parseFloat(cs.paddingBottom) + document.querySelector("footer").getBoundingClientRect().height);
-    const cle = h + "/" + innerHeight;
-    if (h === innerHeight || cle === envoi) return;
-    envoi = cle;
-    ajustement = true;
+  }
+  function hauteur() {
+    const h = contenu();
+    if (h === envoyee) return;
+    envoyee = h;
     post({ t: "hauteur", px: h, vue: innerHeight });
+    clearTimeout(suivi);
+    suivi = setTimeout(() => { suivi = 0; }, 500);     /* seconde passe possible pendant 500 ms */
   }
   const observateur = new ResizeObserver(hauteur);
   for (const e of [document.querySelector("header"), document.querySelector("footer"), ...zone.children]) observateur.observe(e);
   /* apres un ajustement de la fenetre, une seconde passe s'il reste un ecart ; pas apres un redimensionnement a la main */
-  addEventListener("resize", () => { if (ajustement) { ajustement = false; hauteur(); } });
+  addEventListener("resize", () => {
+    if (!suivi) return;
+    clearTimeout(suivi);
+    suivi = 0;
+    const h = contenu();
+    if (h !== innerHeight) post({ t: "hauteur", px: h, vue: innerHeight });
+  });
 
   /* Confirmation dans la page */
   const dlg = $("dlg");

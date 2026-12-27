@@ -187,9 +187,10 @@ int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, u
     } else if (strcmp(t, "maj") == 0) {
         if (m->maj.version[0] && m->maj.phase == UM_MAJ_PRETE) out->type = UA_MAJ;
     } else if (strcmp(t, "hauteur") == 0) {
-        if (nombre(v, "px", &d)) {
+        double vue = 0;
+        if (nombre(v, "px", &d) && (!json_get(v, "vue") || (nombre(v, "vue", &vue) && vue > 0))) {
             out->hauteur = borne(d, 200, 4000);
-            out->vue = nombre(v, "vue", &d) ? borne(d, 200, 4000) : 0;
+            out->vue = vue > 0 ? borne(vue, 1, 8000) : 0;
             out->type = UA_HAUTEUR;
         }
     } else if (strcmp(t, "rechercher") == 0) {
