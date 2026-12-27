@@ -184,7 +184,7 @@ int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, u
     } else if (strcmp(t, "annuler") == 0) {
         if (proposition_active(m)) nouvelle_commande(m, CMD_ANNULER, now_ms, out);
     } else if (strcmp(t, "maj") == 0) {
-        out->type = UA_MAJ;
+        if (m->maj[0]) out->type = UA_MAJ;
     }
     json_free(v);
     return 0;

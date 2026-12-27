@@ -201,7 +201,10 @@ static void test_messages_divers(void)
     CHECK(um_appliquer(&m, J("[1,2]"), T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(&m, J("{\"t\":\"pret\"}"), T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(&m, J("{\"t\":\"desinstaller\"}"), T0, &a) == 0 && a.type == UA_RIEN);
+    CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_RIEN);    /* aucune version annoncee */
+    strcpy(m.maj, "1.0.13");
     CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_MAJ);
+    m.maj[0] = 0;
     CHECK(um_appliquer(&m, NULL, 0, T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(NULL, J("{\"t\":\"pret\"}"), T0, &a) == -1);
     CHECK(um_appliquer(&m, J("{\"t\":\"pret\"}"), T0, NULL) == -1);

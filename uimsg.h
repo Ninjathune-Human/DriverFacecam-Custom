@@ -30,7 +30,7 @@ typedef struct {
     int pixels;             /* nombre de points de pixels.txt, relu apres un etalonnage reussi */
     int relance;            /* 1 si la tache « relance » existe */
     char version[32];
-    char maj[32];           /* version disponible, vide sinon (tache 12) */
+    char maj[32];           /* version disponible, vide sinon */
     long long op_id;        /* derniere commande envoyee (0 : aucune) */
     long long op_depuis;    /* heure de son envoi (ms Unix) */
     int op_lecteur;         /* le lecteur a ete ouvert pour une operation et n'est pas encore ferme */
@@ -60,7 +60,7 @@ void um_init(um_modele *m, const char *version);
    inchange), garder (proposition finie de cette fenetre, teinte gardee), masquage, lissage : UA_REGLAGES, la
    section image etant gardee (image_gardee = 1) pour image, reinitialiser et garder. proposer, etalonner (sans
    operation en cours) et annuler (proposition de cette fenetre en cours ou finie) : UA_COMMANDE avec un nouvel id
-   (heure en ms, ou plus grand id connu + 1). maj : UA_MAJ. Message inconnu, illisible ou sans effet : UA_RIEN.
+   (heure en ms, ou plus grand id connu + 1). maj : UA_MAJ si une version est annoncee. Message inconnu, illisible ou sans effet : UA_RIEN.
    Renvoie 0, ou -1 si m ou out vaut NULL. */
 int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, um_action *out);
 

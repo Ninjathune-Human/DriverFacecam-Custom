@@ -3,7 +3,8 @@
      sans argument, hors de Program Files : installation (relance elevee avec /installer <SID>), puis
        /reactiver et la fenetre par l'exe installe ;
      sans argument, depuis Program Files : la fenetre de reglage (non elevee), qui echange avec le module par
-       les fichiers de donnees.h ;
+       les fichiers de donnees.h, et propose les mises a jour (le nouvel exe, lance depuis %TEMP%, suit le
+       parcours d'installation ci-dessus) ;
      /installer [SID] : installation (processus eleve) ;
      /desinstaller : desinstallation (relance elevee au besoin) ;
      /reactiver, /relancer : la fonction, puis fin. */
@@ -29,7 +30,9 @@
 #include "lecteur.h"
 #include "ui.h"
 #include "uimsg.h"
+#include "updater.h"
 #include "version.h"
+#include "winutil.h"
 
 #define ORIGINE "appli"
 
@@ -87,6 +90,8 @@ static int installer_depuis_telechargement(void)
 
 static um_modele g_m;
 static defect g_px[PX_MAX];
+static upd_info g_nouvelle;                 /* version annoncee (g_m.maj non vide) */
+static int g_maj_en_cours;                  /* telechargement lance : un seul a la fois */
 
 static const char *nom_commande(cmd_type t)
 {
@@ -102,10 +107,58 @@ static void poster_etat(void)
     }
 }
 
+static HWND g_recepteur;
+
 static void lire_pixels(void)
 {
     const int n = df_lire_pixels(g_px, PX_MAX);
     g_m.pixels = n < 0 ? 0 : n;
+}
+
+/* Fenetre invisible qui recoit les reponses des fils de updater.h : un message de fenetre arrive aussi pendant
+   une boite de dialogue, contrairement a un message de fil. */
+static LRESULT CALLBACK recepteur(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == WM_APP_UPDATE) {
+        upd_info *i = (upd_info *)lp;
+        if (wp == UPD_CHECK_FAILED) jr_ecrire(ORIGINE, "fenêtre : recherche de mise à jour impossible");
+        else if (i) {
+            g_nouvelle = *i;
+            memcpy(g_m.maj, i->version, sizeof g_m.maj);
+            jr_ecrire(ORIGINE, "fenêtre : version %s disponible", i->version);
+            poster_etat();
+        }
+        free(i);
+        return 0;
+    }
+    if (msg == WM_APP_UPDATE_DONE) {
+        g_maj_en_cours = 0;
+        if (wp == 0) {                      /* le nouvel exe attend que celui-ci soit libre : fermeture */
+            jr_ecrire(ORIGINE, "fenêtre : installation de la version %s lancée", g_nouvelle.version);
+            ui_close();
+        } else {
+            char *texte = (char *)lp;
+            wchar_t *w = u8_to_w(texte);
+            jr_ecrire(ORIGINE, "fenêtre : %s", texte);
+            if (w) inst_message(MB_ICONWARNING, w);
+            free(w);
+            free(texte);
+        }
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+static HWND creer_recepteur(HINSTANCE instance)
+{
+    WNDCLASSEXW wc;
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = recepteur;
+    wc.hInstance = instance;
+    wc.lpszClassName = L"DriverFacecamMaj";
+    RegisterClassExW(&wc);
+    return CreateWindowExW(0, wc.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, instance, NULL);
 }
 
 /* Message de la page : reglages.json ou commande.json (lecteur ouvert d'abord si aucun flux n'est frais), puis
@@ -135,7 +188,10 @@ static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
                       a.lecteur ? ", Facecam corrigée ouverte par la fenêtre" : "");
         break;
     case UA_MAJ:
-        jr_ecrire(ORIGINE, "fenêtre : mise à jour demandée, pas encore disponible");
+        if (g_maj_en_cours) break;
+        jr_ecrire(ORIGINE, "fenêtre : mise à jour %s demandée", g_nouvelle.version);
+        if (upd_install_async(g_recepteur, &g_nouvelle) == 0) g_maj_en_cours = 1;
+        else inst_message(MB_ICONWARNING, L"La mise \u00e0 jour n'a pas pu d\u00e9marrer. R\u00e9essaie.");
         break;
     default:
         break;
@@ -211,11 +267,15 @@ static int fenetre(HINSTANCE instance)
         return 1;
     }
     tick = SetTimer(NULL, 0, TICK_MS, minuteur);
+    g_recepteur = creer_recepteur(instance);
+    if (!g_recepteur || upd_check_async(g_recepteur, APP_VERSION) != 0)
+        jr_ecrire(ORIGINE, "fenêtre : recherche de mise à jour non lancée");
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
     if (tick) KillTimer(NULL, tick);
+    if (g_recepteur) DestroyWindow(g_recepteur);
     lec_fermer();
     jr_ecrire(ORIGINE, "fenêtre fermée");
     if (SUCCEEDED(hc)) CoUninitialize();

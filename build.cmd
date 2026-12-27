@@ -80,7 +80,7 @@ if exist obj\exe rmdir /s /q obj\exe
 mkdir obj\exe
 rc /nologo /DAPP_VERSION=\"%APP_VERSION%\" /DAPP_VERSION_NUM=%APP_VERSION_NUM% /fo obj\exe\DriverFacecam.res DriverFacecam.rc
 if errorlevel 1 exit /b 1
-set "APP_SRC=DriverFacecam.c install.c poignee.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c uimsg.c lecteur.c ui.c"
+set "APP_SRC=DriverFacecam.c install.c poignee.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c uimsg.c lecteur.c ui.c update.c updater.c"
 set "APP_LIBS=user32.lib shell32.lib ole32.lib oleaut32.lib uuid.lib mfuuid.lib taskschd.lib setupapi.lib advapi32.lib"
 cl %CFLAGS% /O1 /MT /DAPP_VERSION=\"%APP_VERSION%\" /I"%WV2%\include" %APP_SRC% obj\exe\DriverFacecam.res /Fe:DriverFacecam.exe /Fo:obj\exe\ /link /MANIFEST:NO /SUBSYSTEM:WINDOWS %APP_LIBS% "%WV2%\x64\WebView2LoaderStatic.lib"
 if errorlevel 1 exit /b 1
