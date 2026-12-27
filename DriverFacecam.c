@@ -147,7 +147,7 @@ static void tray_remplir(NOTIFYICONDATAW *nid)
     nid->cbSize = sizeof *nid;
     nid->hWnd = g_appli;
     nid->uID = TRAY_UID;
-    nid->uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid->uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP;     /* SHOWTIP : info-bulle en version 4 */
     nid->uCallbackMessage = WM_TRAY;
     nid->hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(um_icone(claire != 0, g_m.maj.version[0] != 0)),
                                    IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
