@@ -303,7 +303,17 @@ def run(browser, touch):
     check(page.locator(".sec-t .chevron").count() == 2, "chevrons sur les deux sections")
 
     # pied : version, mise a jour ; pas de desinstallation dans la page
-    check(visible("text=R\u00e9appliqu\u00e9s \u00e0 chaque branchement") and not visible("text=Mettre \u00e0 jour"),
+    check(page.get_attribute("header .state", "title") == "R\u00e9glages r\u00e9appliqu\u00e9s \u00e0 chaque branchement",
+          "explication en infobulle de l'etat")
+    # pied sur la grille des sections : version dans la colonne des libelles, recherche comme Etalonner
+    check(abs(box("#version")["x"] - box("text=Pixels chauds")["x"]) < 0.5, "version alignee sur les libelles")
+    check(abs(box("#rechercher")["x"] - box("#etalonner")["x"]) < 0.5, "recherche alignee sur Etalonner")
+    check(abs(box("#rechercher")["height"] - box("#etalonner")["height"]) < 0.5, "recherche de la taille d'Etalonner")
+    # hierarchie : titres de section 18 px, libelles en couleur secondaire
+    check(page.evaluate("getComputedStyle(document.querySelector('.sec-t')).fontSize") == "18px", "titre de section 18 px")
+    check(page.evaluate("getComputedStyle(document.querySelector('.r > .l')).color")
+          != page.evaluate("getComputedStyle(document.querySelector('.sec-t')).color"), "libelles en retrait des titres")
+    check(not visible("text=Mettre \u00e0 jour"),
           "pied sans mise a jour")
     check(visible("text=1.0.12"), "version")
     check("\u00b7" not in page.inner_text("footer"), "pied sans point median")

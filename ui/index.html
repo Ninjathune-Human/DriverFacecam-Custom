@@ -101,10 +101,10 @@ main::-webkit-scrollbar { width: 8px; }
 main::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
 main::-webkit-scrollbar-track { background: transparent; }
 section { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
-.sec-h { margin: 0; font: inherit; }
+.sec-h { margin: 8px 0 0; font: inherit; }     /* un peu plus d'air avant chaque section qu'entre les lignes */
 .sec-t {
   position: relative; display: flex; align-items: center; justify-content: space-between; width: 100%; height: 44px;
-  padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: .9375rem; font-weight: 600;
+  padding: 0; border: 0; background: none; color: var(--text); font: inherit; font-size: 1.125rem; font-weight: 600;
   cursor: pointer; touch-action: manipulation; -webkit-tap-highlight-color: transparent; border-radius: 10px;
 }
 .sec-t .chevron { width: 20px; height: 20px; color: var(--text-3); }
@@ -112,10 +112,10 @@ section { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 
 /* Un reglage par ligne : libelle dans la colonne, commande, valeur a droite */
 .r { display: grid; grid-template-columns: var(--col) minmax(0, 1fr) var(--val); align-items: center; column-gap: 8px; min-height: var(--row); }
-.r > .l { color: var(--text); }
+.r > .l { color: var(--text-2); }          /* libelles en retrait des titres de section */
 .r > .c { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .r.n { min-height: 0; margin-top: -4px; padding-bottom: 4px; }
-.r.n > .muted { grid-column: 2 / 4; }
+.r.n > .muted, .r.n > .msg { grid-column: 2 / 4; }
 .r > .sw-btn { justify-self: end; }
 .v { grid-column: 3; text-align: right; font-variant-numeric: tabular-nums; color: var(--text-2); }
 input[type="range"] {
@@ -165,9 +165,10 @@ footer {
   flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 20px;
   background: var(--surface); border-top: 1px solid var(--line);
 }
-footer .txt { flex: 1 0 100%; display: flex; justify-content: space-between; gap: 8px; }
-footer .ligne { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; }
-footer .ligne .btn { flex: none; }
+footer .r { flex: 1 0 100%; }                /* meme grille que les sections : libelle, commande, valeur */
+footer .r > .c { grid-column: 2 / 4; }       /* le bouton peut deborder sur la colonne des valeurs (vide ici) */
+@media (pointer: coarse) { #rechercher { --btn-pad: .5rem; } }   /* tient dans 390 px de large en 44 px de haut */
+footer .r.n { margin-top: -6px; padding-bottom: 0; }
 #maj { flex: 1 0 100%; font-variant-numeric: tabular-nums; }   /* pleine largeur : le libelle change, pas la taille */
 #maj[hidden] { display: none; }
 
@@ -184,7 +185,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
 <body>
 <header>
   <b>DriverFacecam</b>
-  <span class="state" role="status"><span class="dot" id="dot" aria-hidden="true"></span><span id="statut">Facecam absente</span></span>
+  <span class="state" role="status" title="R&eacute;glages r&eacute;appliqu&eacute;s &agrave; chaque branchement"><span class="dot" id="dot" aria-hidden="true"></span><span id="statut">Facecam absente</span></span>
 </header>
 <main>
   <section>
@@ -272,11 +273,12 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
 </main>
 <footer>
   <button class="btn" data-variant="secondaire" type="button" id="maj" hidden><span id="maj-t">Mettre &agrave; jour</span></button>
-  <div class="txt muted"><span id="version">Version</span><span>R&eacute;glages r&eacute;appliqu&eacute;s &agrave; chaque branchement</span></div>
-  <div class="ligne">
-    <button class="btn" data-variant="secondaire" type="button" id="rechercher"><span>Rechercher une mise &agrave; jour</span></button>
-    <p class="msg inline" id="recherche-r" role="status" aria-live="polite"></p>
+  <div class="r">
+    <span class="l" id="version">Version</span>
+    <div class="c"><button class="btn" data-variant="secondaire" type="button" id="rechercher" style="flex: none"><span>Rechercher une mise &agrave; jour</span></button></div>
+    <span></span>
   </div>
+  <div class="r n"><span></span><p class="msg" id="recherche-r" role="status" aria-live="polite"></p></div>
 </footer>
 <dialog id="dlg" aria-labelledby="dlg-texte">
   <p id="dlg-texte"></p>
