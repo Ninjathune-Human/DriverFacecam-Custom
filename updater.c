@@ -66,8 +66,10 @@ static int charger_winhttp(winhttp *w)
            && w->read && w->close ? 0 : -1;
 }
 
-/* GET en https. 0 et corps alloue (borne a maxlen) ; -1 reseau ou corps trop long ; -2 statut different de 200. */
-static int http_get(const char *url8, const wchar_t *headers, size_t maxlen, unsigned char **body, size_t *len)
+/* GET en https. 0 et corps alloue (borne a maxlen) ; -1 reseau ou corps trop long ; -2 statut different de 200.
+   notify (peut etre NULL) : avancement en % de maxlen (WM_APP_UPDATE_PROGRESS), a chaque point gagne. */
+static int http_get(const char *url8, const wchar_t *headers, size_t maxlen, unsigned char **body, size_t *len,
+                    HWND notify)
 {
     wchar_t *url = u8_to_w(url8), host[256], path[2048];
     URL_COMPONENTS uc;
@@ -75,7 +77,7 @@ static int http_get(const char *url8, const wchar_t *headers, size_t maxlen, uns
     DWORD status = 0, sz = sizeof status;
     unsigned char *buf = NULL;
     size_t n = 0;
-    int rc = -1;
+    int rc = -1, pourcent = 0;
     winhttp w;
     *body = NULL;
     *len = 0;
@@ -114,6 +116,10 @@ static int http_get(const char *url8, const wchar_t *headers, size_t maxlen, uns
         if (got == 0) break;
         n += got;
         if (n > maxlen) goto out;   /* plus long que prevu : refuse */
+        if (notify && (int)(n * 100 / maxlen) != pourcent) {
+            pourcent = (int)(n * 100 / maxlen);
+            PostMessageW(notify, WM_APP_UPDATE_PROGRESS, (WPARAM)pourcent, 0);
+        }
     }
     *body = buf;
     *len = n;
@@ -132,15 +138,15 @@ int upd_fetch_latest(upd_info *out)
 {
     unsigned char *body = NULL;
     size_t n = 0;
-    int rc = http_get(UPD_API, L"Accept: application/vnd.github+json\r\n", API_MAX, &body, &n);
+    int rc = http_get(UPD_API, L"Accept: application/vnd.github+json\r\n", API_MAX, &body, &n, NULL);
     if (rc == 0 && upd_parse_release((const char *)body, n, out) != 0) rc = -3;
     free(body);
     return rc;
 }
 
-int upd_download(const upd_info *info, unsigned char **data, size_t *len)
+int upd_download(const upd_info *info, unsigned char **data, size_t *len, HWND notify)
 {
-    int rc = http_get(info->url, NULL, info->size, data, len);
+    int rc = info->size ? http_get(info->url, NULL, info->size, data, len, notify) : -1;
     if (rc == 0 && upd_verify(*data, *len, info) != 0) {
         free(*data);
         *data = NULL;
@@ -150,7 +156,7 @@ int upd_download(const upd_info *info, unsigned char **data, size_t *len)
     return rc;
 }
 
-int upd_lancer(const unsigned char *data, size_t len)
+int upd_lancer(const unsigned char *data, size_t len, DWORD *code)
 {
     wchar_t temp[MAX_PATH + 1], dossier[MAX_PATH + 32], exe[MAX_PATH + 64];
     const DWORD n = GetTempPathW(MAX_PATH + 1, temp);          /* finit par « \ » */
@@ -159,7 +165,7 @@ int upd_lancer(const unsigned char *data, size_t len)
     if (!CreateDirectoryW(dossier, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) return -1;
     swprintf(exe, MAX_PATH + 64, L"%ls\\DriverFacecam.exe", dossier);
     if (file_write(exe, data, len) != 0) return -1;
-    return inst_lancer(exe, NULL, 0, NULL);
+    return inst_lancer(exe, L"--maj", INFINITE, code);
 }
 
 /* ---------- fils ---------- */
@@ -196,15 +202,19 @@ static DWORD WINAPI install_thread(LPVOID p)
     job *j = (job *)p;
     unsigned char *data = NULL;
     size_t len = 0;
-    const int rc = upd_download(&j->info, &data, &len);
+    DWORD code = 1;
+    int rc;
+    PostMessageW(j->hwnd, WM_APP_UPDATE_PROGRESS, 0, 0);
+    rc = upd_download(&j->info, &data, &len, j->hwnd);
+    if (rc == 0) PostMessageW(j->hwnd, WM_APP_UPDATE_PROGRESS, UPD_INSTALLATION, 0);
     if (rc == -3) {
         post_error(j->hwnd, "Mise \xC3\xA0 jour refus\xC3\xA9" "e : le fichier t\xC3\xA9l\xC3\xA9" "charg\xC3\xA9 ne correspond pas \xC3\xA0 celui publi\xC3\xA9.");
     } else if (rc != 0) {
         post_error(j->hwnd, "T\xC3\xA9l\xC3\xA9" "chargement impossible : v\xC3\xA9rifie la connexion, puis r\xC3\xA9" "essaie.");
-    } else if (upd_lancer(data, len) != 0) {
+    } else if (upd_lancer(data, len, &code) != 0) {
         post_error(j->hwnd, "Installation impossible : le nouveau programme n'a pas pu \xC3\xAAtre lanc\xC3\xA9.");
     } else {
-        PostMessageW(j->hwnd, WM_APP_UPDATE_DONE, 0, 0);
+        PostMessageW(j->hwnd, WM_APP_UPDATE_DONE, 0, (LPARAM)code);
     }
     free(data);
     free(j);

@@ -1,10 +1,10 @@
 /* DriverFacecam.c - point d'entree de DriverFacecam.exe : installeur, desinstalleur, reactivation, relance et
-   fenetre de reglage, selon la ligne de commande.
-     sans argument, hors de Program Files : installation (relance elevee avec /installer <SID>), puis
-       /reactiver et la fenetre par l'exe installe ;
-     sans argument, depuis Program Files : la fenetre de reglage (non elevee), qui echange avec le module par
-       les fichiers de donnees.h, et propose les mises a jour (le nouvel exe, lance depuis %TEMP%, suit le
-       parcours d'installation ci-dessus) ;
+   appli residente, selon la ligne de commande.
+     sans argument ou --maj, hors de Program Files : installation (relance elevee avec /installer <SID>), puis
+       /reactiver et l'appli par l'exe installe (avec sa fenetre ; sans elle, --fond --maj, apres une mise a jour) ;
+     sans argument, --fond ou --maj, depuis Program Files : l'appli residente (non elevee) : icone dans la zone de
+       notification, fenetre de reglage, qui echange avec le module par les fichiers de donnees.h, et mises a jour
+       (le nouvel exe, lance depuis %TEMP% avec --maj, suit le parcours d'installation ci-dessus) ;
      /installer [SID] : installation (processus eleve) ;
      /desinstaller : desinstallation (relance elevee au besoin) ;
      /reactiver, /relancer : la fonction, puis fin. */
@@ -51,9 +51,9 @@ static int eleve(const wchar_t *args, const wchar_t *annule)
     return rc;
 }
 
-/* Double-clic sur l'exe telecharge : installation elevee, puis, avec les droits de l'utilisateur, declaration de
-   la camera par l'exe installe, puis sa fenetre. */
-static int installer_depuis_telechargement(void)
+/* Double-clic sur l'exe telecharge (ou mise a jour, maj a 1) : installation elevee, puis, avec les droits de
+   l'utilisateur, declaration de la camera par l'exe installe, puis l'appli (sans fenetre apres une mise a jour). */
+static int installer_depuis_telechargement(int maj)
 {
     wchar_t sid[200], args[256];
     DWORD code = STILL_ACTIVE;
@@ -77,25 +77,41 @@ static int installer_depuis_telechargement(void)
     if (inst_lancer(INST_EXE, L"/reactiver", 60000, &code) != 0)
         jr_ecrire(ORIGINE, "installation : réactivation impossible à lancer (erreur %lu)", (unsigned long)GetLastError());
     else jr_ecrire(ORIGINE, "installation : réactivation terminée (code %lu)", (unsigned long)code);
-    if (inst_lancer(INST_EXE, NULL, 0, NULL) != 0)                 /* la fenetre, par l'exe installe */
-        jr_ecrire(ORIGINE, "installation : fenêtre impossible à ouvrir (erreur %lu)", (unsigned long)GetLastError());
+    if (inst_lancer(INST_EXE, maj ? L"--fond --maj" : NULL, 0, NULL) != 0)       /* l'appli, par l'exe installe */
+        jr_ecrire(ORIGINE, "installation : appli impossible à lancer (erreur %lu)", (unsigned long)GetLastError());
     return 0;
 }
 
-/* ---------- fenetre de reglage ---------- */
+/* ---------- appli residente : icone, fenetre de reglage, mises a jour ---------- */
 
-#define FENETRE_MUTEX L"Local\\DriverFacecam-fenetre"
-#define FENETRE_CLASSE L"DriverFacecamUI"           /* classe de ui.c */
+#define APPLI_MUTEX L"Local\\DriverFacecam-appli"
+#define WM_TRAY (WM_APP + 1)                /* rappel de l'icone ; WM_APP + 9 a + 11 : updater.h */
+#define WM_APP_OUVRIR (WM_APP + 2)          /* une deuxieme copie demande la fenetre */
+#define TRAY_UID 1
+#define TIMER_TICK 1                        /* 500 ms, seulement pendant que la fenetre est ouverte */
+#define TIMER_MAJ 2                         /* recherche d'une mise a jour : 60 s apres le demarrage, puis chaque jour */
 #define TICK_MS 500
+#define VALEUR_PREMIER L"PremierLancement"
+#define CLE_THEME L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"
 
+enum { IDM_MAJ = 100, IDM_DEMARRAGE, IDM_QUITTER };
+
+static HINSTANCE g_inst;
+static HWND g_appli;                        /* fenetre cachee : icone, minuteurs, reponses des fils de updater.h */
+static UINT g_msg_taskbar;
 static um_modele g_m;
 static defect g_px[PX_MAX];
-static upd_info g_nouvelle;                 /* version annoncee (g_m.maj non vide) */
-static int g_maj_en_cours;                  /* telechargement lance : un seul a la fois */
+static upd_info g_nouvelle;                 /* version annoncee (g_m.maj.version non vide) */
+static int g_recherche;                     /* recherche en cours : un fil a la fois */
 
 static const char *nom_commande(cmd_type t)
 {
     return t == CMD_PROPOSER ? "proposer" : t == CMD_ANNULER ? "annuler" : t == CMD_ETALONNER ? "étalonner" : "?";
+}
+
+static void large(const char *s, wchar_t *w, int cap)
+{
+    if (MultiByteToWideChar(CP_UTF8, 0, s, -1, w, cap) <= 0) w[0] = 0;
 }
 
 static void poster_etat(void)
@@ -107,62 +123,144 @@ static void poster_etat(void)
     }
 }
 
-static HWND g_recepteur;
-
 static void lire_pixels(void)
 {
     const int n = df_lire_pixels(g_px, PX_MAX);
     g_m.pixels = n < 0 ? 0 : n;
 }
 
-/* Fenetre invisible qui recoit les reponses des fils de updater.h : un message de fenetre arrive aussi pendant
-   une boite de dialogue, contrairement a un message de fil. */
-static LRESULT CALLBACK recepteur(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+/* --- icone --- */
+
+static void tray_remplir(NOTIFYICONDATAW *nid)
 {
-    if (msg == WM_APP_UPDATE) {
-        upd_info *i = (upd_info *)lp;
-        if (wp == UPD_CHECK_FAILED) jr_ecrire(ORIGINE, "fenêtre : recherche de mise à jour impossible");
-        else if (i) {
-            g_nouvelle = *i;
-            memcpy(g_m.maj.version, i->version, sizeof g_m.maj.version);
-            jr_ecrire(ORIGINE, "fenêtre : version %s disponible", i->version);
-            poster_etat();
-        }
-        free(i);
-        return 0;
-    }
-    if (msg == WM_APP_UPDATE_DONE) {
-        g_maj_en_cours = 0;
-        if (wp == 0) {                      /* le nouvel exe attend que celui-ci soit libre : fermeture */
-            jr_ecrire(ORIGINE, "fenêtre : installation de la version %s lancée", g_nouvelle.version);
-            ui_close();
-        } else {
-            char *texte = (char *)lp;
-            wchar_t *w = u8_to_w(texte);
-            jr_ecrire(ORIGINE, "fenêtre : %s", texte);
-            if (w) inst_message(MB_ICONWARNING, w);
-            free(w);
-            free(texte);
-        }
-        return 0;
-    }
-    return DefWindowProcW(h, msg, wp, lp);
+    DWORD claire = 0, n = sizeof claire;
+    wchar_t v[32];
+    if (RegGetValueW(HKEY_CURRENT_USER, CLE_THEME, L"SystemUsesLightTheme", RRF_RT_REG_DWORD, NULL, &claire, &n)
+        != ERROR_SUCCESS)
+        claire = 0;
+    memset(nid, 0, sizeof *nid);
+    nid->cbSize = sizeof *nid;
+    nid->hWnd = g_appli;
+    nid->uID = TRAY_UID;
+    nid->uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    nid->uCallbackMessage = WM_TRAY;
+    nid->hIcon = (HICON)LoadImageW(g_inst, MAKEINTRESOURCEW(um_icone(claire != 0, g_m.maj.version[0] != 0)),
+                                   IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+                                   LR_DEFAULTCOLOR);
+    large(g_m.maj.version, v, 32);
+    if (v[0]) swprintf(nid->szTip, ARRAYSIZE(nid->szTip), L"DriverFacecam \u00b7 mise \u00e0 jour v%ls", v);
+    else swprintf(nid->szTip, ARRAYSIZE(nid->szTip), L"DriverFacecam");
 }
 
-static HWND creer_recepteur(HINSTANCE instance)
+static void tray(DWORD operation)
 {
-    WNDCLASSEXW wc;
-    memset(&wc, 0, sizeof wc);
-    wc.cbSize = sizeof wc;
-    wc.lpfnWndProc = recepteur;
-    wc.hInstance = instance;
-    wc.lpszClassName = L"DriverFacecamMaj";
-    RegisterClassExW(&wc);
-    return CreateWindowExW(0, wc.lpszClassName, NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, instance, NULL);
+    NOTIFYICONDATAW nid;
+    tray_remplir(&nid);
+    Shell_NotifyIconW(operation, &nid);
+    if (nid.hIcon) DestroyIcon(nid.hIcon);
 }
 
-/* Message de la page : reglages.json ou commande.json (lecteur ouvert d'abord si aucun flux n'est frais), puis
-   l'etat. */
+static void tray_retirer(void)
+{
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof nid);
+    nid.cbSize = sizeof nid;
+    nid.hWnd = g_appli;
+    nid.uID = TRAY_UID;
+    Shell_NotifyIconW(NIM_DELETE, &nid);
+}
+
+static void notifier(const wchar_t *texte)
+{
+    NOTIFYICONDATAW nid;
+    memset(&nid, 0, sizeof nid);
+    nid.cbSize = sizeof nid;
+    nid.hWnd = g_appli;
+    nid.uID = TRAY_UID;
+    nid.uFlags = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    swprintf(nid.szInfoTitle, ARRAYSIZE(nid.szInfoTitle), L"DriverFacecam");
+    swprintf(nid.szInfo, ARRAYSIZE(nid.szInfo), L"%ls", texte);
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
+/* --- lancement au demarrage de Windows (valeur Run de l'utilisateur) --- */
+
+static int demarrage_actif(void)
+{
+    return RegGetValueW(HKEY_CURRENT_USER, INST_CLE_RUN, INST_VALEUR_RUN, RRF_RT_REG_SZ, NULL, NULL, NULL)
+        == ERROR_SUCCESS;
+}
+
+static void demarrage_regler(int actif)
+{
+    HKEY k;
+    LSTATUS s;
+    if (actif) {
+        wchar_t *v = ip_ligne_exe(INST_EXE, L"--fond");
+        s = v ? RegCreateKeyExW(HKEY_CURRENT_USER, INST_CLE_RUN, 0, NULL, 0, KEY_SET_VALUE, NULL, &k, NULL)
+              : ERROR_NOT_ENOUGH_MEMORY;
+        if (s == ERROR_SUCCESS) {
+            s = RegSetValueExW(k, INST_VALEUR_RUN, 0, REG_SZ, (const BYTE *)v, (DWORD)((wcslen(v) + 1) * sizeof *v));
+            RegCloseKey(k);
+        }
+        free(v);
+    } else {
+        s = RegOpenKeyExW(HKEY_CURRENT_USER, INST_CLE_RUN, 0, KEY_SET_VALUE, &k);
+        if (s == ERROR_SUCCESS) {
+            s = RegDeleteValueW(k, INST_VALEUR_RUN);
+            RegCloseKey(k);
+        }
+    }
+    jr_ecrire(ORIGINE, "appli : lancement au démarrage de Windows %s (%ld)", actif ? "activé" : "désactivé", (long)s);
+}
+
+/* Premier lancement (valeur PremierLancement absente) : lancement au demarrage active. */
+static void premier_lancement(void)
+{
+    HKEY k;
+    DWORD un = 1;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, INST_CLE_APPLI, 0, NULL, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, NULL, &k,
+                        NULL) != ERROR_SUCCESS)
+        return;
+    if (RegQueryValueExW(k, VALEUR_PREMIER, NULL, NULL, NULL, NULL) != ERROR_SUCCESS) {
+        demarrage_regler(1);
+        RegSetValueExW(k, VALEUR_PREMIER, 0, REG_DWORD, (const BYTE *)&un, sizeof un);
+    }
+    RegCloseKey(k);
+}
+
+/* --- mises a jour --- */
+
+static void rechercher(void)
+{
+    if (g_recherche) return;                /* sa reponse sert aussi a la recherche demandee par la page */
+    if (upd_check_async(g_appli, APP_VERSION) == 0) {
+        g_recherche = 1;
+        return;
+    }
+    jr_ecrire(ORIGINE, "appli : recherche de mise à jour non lancée");
+    um_recherche_finie(&g_m.maj, 0, NULL);
+    poster_etat();
+}
+
+static void lancer_maj(void)
+{
+    if (!g_m.maj.version[0] || g_m.maj.phase != UM_MAJ_PRETE) return;      /* une seule a la fois */
+    jr_ecrire(ORIGINE, "appli : mise à jour %s demandée", g_nouvelle.version);
+    if (upd_install_async(g_appli, &g_nouvelle) != 0) {
+        inst_message(MB_ICONWARNING, L"La mise \u00e0 jour n'a pas pu d\u00e9marrer. R\u00e9essaie.");
+        return;
+    }
+    g_m.maj.phase = UM_MAJ_TELECHARGEMENT;
+    g_m.maj.pourcent = 0;
+    poster_etat();
+}
+
+/* --- fenetre de reglage --- */
+
+/* Message de la page : reglages.json ou commande.json (lecteur ouvert d'abord si aucun flux n'est frais), mise a
+   jour, recherche, puis l'etat. */
 static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
 {
     um_action a;
@@ -188,10 +286,10 @@ static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
                       a.lecteur ? ", Facecam corrigée ouverte par la fenêtre" : "");
         break;
     case UA_MAJ:
-        if (g_maj_en_cours) break;
-        jr_ecrire(ORIGINE, "fenêtre : mise à jour %s demandée", g_nouvelle.version);
-        if (upd_install_async(g_recepteur, &g_nouvelle) == 0) g_maj_en_cours = 1;
-        else inst_message(MB_ICONWARNING, L"La mise \u00e0 jour n'a pas pu d\u00e9marrer. R\u00e9essaie.");
+        lancer_maj();
+        break;
+    case UA_RECHERCHER:
+        rechercher();
         break;
     default:
         break;
@@ -199,15 +297,11 @@ static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
     poster_etat();
 }
 
-/* Toutes les 500 ms : etat.json, presence de la Facecam, fin des operations, lecteur. */
-static void CALLBACK minuteur(HWND h, UINT msg, UINT_PTR id, DWORD t)
+/* Toutes les 500 ms, fenetre ouverte : etat.json, presence de la Facecam, fin des operations, lecteur. */
+static void tick(void)
 {
     const long long now = df_unix_ms();
     int change;
-    (void)h;
-    (void)msg;
-    (void)id;
-    (void)t;
     g_m.etat_ok = df_lire_etat(&g_m.etat) == 0;
     g_m.facecam = fc_presente();
     change = um_tick(&g_m, now);
@@ -223,33 +317,26 @@ static void CALLBACK minuteur(HWND h, UINT msg, UINT_PTR id, DWORD t)
     }
 }
 
-/* Fenetre de reglage, avec les droits de l'utilisateur. Un processus eleve n'ecrit jamais dans le dossier des
-   reglages, modifiable par les utilisateurs : il refuse d'ouvrir la fenetre. Une seule fenetre a la fois. */
-static int fenetre(HINSTANCE instance)
+/* Fenetre fermee : minuteur et lecteur arretes, WebView2 deja libere ; l'appli continue. */
+static void fenetre_fermee(void)
 {
-    HANDLE verrou;
-    HRESULT hc;
-    MSG msg;
-    UINT_PTR tick;
+    KillTimer(g_appli, TIMER_TICK);
+    lec_fermer();
+    jr_ecrire(ORIGINE, "fenêtre fermée");
+}
+
+/* Ouvre la fenetre (ou la ramene devant) : modele neuf, sauf la mise a jour. */
+static void ouvrir_fenetre(void)
+{
+    const um_maj garde = g_m.maj;
     int i;
-    if (inst_eleve()) {
-        jr_ecrire(ORIGINE, "fenêtre refusée : processus administrateur");
-        inst_message(MB_ICONWARNING, L"La fen\u00eatre de r\u00e9glage ne s'ouvre pas en administrateur. "
-                                     L"Ouvre DriverFacecam depuis le menu D\u00e9marrer.");
-        return 1;
+    if (ui_window()) {
+        ui_open(g_inst, sur_message, fenetre_fermee);
+        return;
     }
-    verrou = CreateMutexW(NULL, FALSE, FENETRE_MUTEX);
-    if (verrou && GetLastError() == ERROR_ALREADY_EXISTS) {
-        const HWND w = FindWindowW(FENETRE_CLASSE, NULL);
-        if (w) {
-            if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
-            SetForegroundWindow(w);
-        }
-        CloseHandle(verrou);
-        return 0;
-    }
-    hc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);     /* WebView2 : STA */
     um_init(&g_m, APP_VERSION);
+    g_m.maj = garde;
+    if (g_m.maj.recherche != UM_RECH_EN_COURS) g_m.maj.recherche = UM_RECH_AUCUNE;
     /* reglages.json present mais illisible (ecriture en cours) : quelques essais, pour ne jamais ecrire les
        valeurs par defaut a la place des reglages gardes */
     for (i = 0; i < 10 && df_lire_reglages(&g_m.reg) != 0; i++) Sleep(100);
@@ -260,24 +347,211 @@ static int fenetre(HINSTANCE instance)
     g_m.facecam = fc_presente();
     um_tick(&g_m, df_unix_ms());
     jr_ecrire(ORIGINE, "fenêtre ouverte (version %s, Facecam %s)", APP_VERSION, g_m.facecam ? "branchée" : "absente");
-    if (ui_open(instance, sur_message) != 0) {
+    if (ui_open(g_inst, sur_message, fenetre_fermee) != 0) {
         jr_ecrire(ORIGINE, "fenêtre impossible à ouvrir");
+        return;
+    }
+    SetTimer(g_appli, TIMER_TICK, TICK_MS, NULL);
+}
+
+/* --- menu de l'icone --- */
+
+static const wchar_t *statut_camera(void)
+{
+    etat e;
+    const int ok = df_lire_etat(&e) == 0;
+    switch (etat_statut(ok ? &e : NULL, fc_presente(), df_unix_ms())) {
+    case ST_ACTIVE: return L"Facecam corrig\u00e9e active";
+    case ST_GELEE: return L"Facecam gel\u00e9e";
+    default: return L"Facecam absente";
+    }
+}
+
+/* Mise a jour depuis le menu : confirmation si une application utilise la camera, comme dans la page. */
+static void maj_depuis_menu(void)
+{
+    etat e;
+    wchar_t v[32], m[192];
+    if (df_lire_etat(&e) == 0 && etat_frais(&e, df_unix_ms())) {
+        large(g_m.maj.version, v, 32);
+        swprintf(m, 192, L"L'image de Facecam corrig\u00e9e sera coup\u00e9e quelques secondes.\n\n"
+                         L"Mettre \u00e0 jour vers v%ls ?", v);
+        if (MessageBoxW(NULL, m, L"DriverFacecam", MB_YESNO | MB_ICONINFORMATION | MB_SETFOREGROUND) != IDYES) return;
+    }
+    lancer_maj();
+}
+
+static void menu(void)
+{
+    HMENU m = CreatePopupMenu();
+    char u[96];
+    wchar_t t[96];
+    POINT pt;
+    UINT cmd;
+    if (!m) return;
+    if (g_m.maj.version[0]) {
+        um_maj_libelle(&g_m.maj, u, sizeof u);
+        large(u, t, 96);
+        AppendMenuW(m, MF_STRING | (g_m.maj.phase != UM_MAJ_PRETE ? MF_GRAYED : 0), IDM_MAJ, t);
+        AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    }
+    AppendMenuW(m, MF_STRING | MF_GRAYED, 0, statut_camera());
+    AppendMenuW(m, MF_SEPARATOR, 0, NULL);
+    AppendMenuW(m, MF_STRING | (demarrage_actif() ? MF_CHECKED : MF_UNCHECKED), IDM_DEMARRAGE,
+                L"Lancer au d\u00e9marrage de Windows");
+    AppendMenuW(m, MF_STRING, IDM_QUITTER, L"Quitter");
+    GetCursorPos(&pt);
+    SetForegroundWindow(g_appli);
+    cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_appli, NULL);
+    PostMessageW(g_appli, WM_NULL, 0, 0);
+    DestroyMenu(m);
+    if (cmd == IDM_MAJ) maj_depuis_menu();
+    else if (cmd == IDM_DEMARRAGE) demarrage_regler(!demarrage_actif());
+    else if (cmd == IDM_QUITTER) DestroyWindow(g_appli);
+}
+
+/* --- fenetre cachee --- */
+
+static LRESULT CALLBACK appli_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+{
+    if (msg == g_msg_taskbar && g_msg_taskbar != 0) {
+        tray(NIM_ADD);                      /* l'Explorateur a redemarre : l'icone revient */
+        return 0;
+    }
+    switch (msg) {
+    case WM_TRAY:
+        if (lp == WM_LBUTTONUP) ouvrir_fenetre();
+        else if (lp == WM_RBUTTONUP) menu();
+        return 0;
+    case WM_APP_OUVRIR:
+        ouvrir_fenetre();
+        return 0;
+    case WM_SETTINGCHANGE:
+        if (lp && lstrcmpW((LPCWSTR)lp, L"ImmersiveColorSet") == 0) tray(NIM_MODIFY);
+        return 0;
+    case WM_TIMER:
+        if (wp == TIMER_TICK) tick();
+        else if (wp == TIMER_MAJ) {
+            rechercher();
+            SetTimer(h, TIMER_MAJ, UM_RECHERCHE_JOUR_MS, NULL);
+        }
+        return 0;
+    case WM_APP_UPDATE: {
+        upd_info *i = (upd_info *)lp;
+        g_recherche = 0;
+        if (wp == UPD_CHECK_FAILED) jr_ecrire(ORIGINE, "appli : recherche de mise à jour impossible");
+        if (i && g_m.maj.phase == UM_MAJ_PRETE) {
+            g_nouvelle = *i;
+            jr_ecrire(ORIGINE, "appli : version %s disponible", i->version);
+        }
+        um_recherche_finie(&g_m.maj, wp != UPD_CHECK_FAILED, i ? i->version : NULL);
+        free(i);
+        tray(NIM_MODIFY);
+        poster_etat();
+        return 0;
+    }
+    case WM_APP_UPDATE_PROGRESS:
+        if (g_m.maj.phase == UM_MAJ_PRETE) return 0;
+        if (wp == UPD_INSTALLATION) g_m.maj.phase = UM_MAJ_INSTALLATION;
+        else g_m.maj.pourcent = (int)wp;
+        poster_etat();
+        return 0;
+    case WM_APP_UPDATE_DONE:
+        g_m.maj.phase = UM_MAJ_PRETE;
+        if (wp == 0) {                      /* reussie, l'installeur aurait ferme l'appli : annulee ou en echec */
+            jr_ecrire(ORIGINE, "appli : installation de la version %s finie (code %lu)", g_nouvelle.version,
+                      (unsigned long)lp);
+        } else {
+            char *texte = (char *)lp;
+            wchar_t *w = u8_to_w(texte);
+            jr_ecrire(ORIGINE, "appli : %s", texte);
+            if (w && ui_window()) inst_message(MB_ICONWARNING, w);
+            else if (w) notifier(w);
+            free(w);
+            free(texte);
+        }
+        poster_etat();
+        return 0;
+    case WM_DESTROY:
+        ui_close();
+        KillTimer(h, TIMER_MAJ);
+        tray_retirer();
+        PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+
+/* Appli residente, avec les droits de l'utilisateur. Un processus eleve n'ecrit jamais dans le dossier des
+   reglages, modifiable par les utilisateurs : il refuse de demarrer. Une seule copie par session : une deuxieme
+   demande la fenetre a la premiere (sauf --fond) puis s'arrete. */
+static int appli(HINSTANCE instance, const ip_commande *c)
+{
+    HANDLE verrou;
+    HRESULT hc;
+    WNDCLASSEXW wc;
+    MSG msg;
+    int i, deja;
+    if (inst_eleve()) {
+        jr_ecrire(ORIGINE, "appli refusée : processus administrateur");
+        inst_message(MB_ICONWARNING, L"La fen\u00eatre de r\u00e9glage ne s'ouvre pas en administrateur. "
+                                     L"Ouvre DriverFacecam depuis le menu D\u00e9marrer.");
+        return 1;
+    }
+    /* apres une mise a jour, l'ancienne copie peut mettre quelques secondes a se fermer */
+    for (i = 0;; i++) {
+        verrou = CreateMutexW(NULL, FALSE, APPLI_MUTEX);
+        deja = verrou && GetLastError() == ERROR_ALREADY_EXISTS;
+        if (!deja || !c->maj || i == 40) break;
+        CloseHandle(verrou);
+        Sleep(250);
+    }
+    if (deja) {
+        const HWND w = FindWindowW(INST_CLASSE_APPLI, NULL);
+        if (w && !c->fond) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(w, &pid);
+            AllowSetForegroundWindow(pid);
+            PostMessageW(w, WM_APP_OUVRIR, 0, 0);
+        }
+        CloseHandle(verrou);
+        return 0;
+    }
+    g_inst = instance;
+    hc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);     /* WebView2 : STA */
+    um_init(&g_m, APP_VERSION);
+    premier_lancement();
+    g_msg_taskbar = RegisterWindowMessageW(L"TaskbarCreated");
+    memset(&wc, 0, sizeof wc);
+    wc.cbSize = sizeof wc;
+    wc.lpfnWndProc = appli_proc;
+    wc.hInstance = instance;
+    wc.lpszClassName = INST_CLASSE_APPLI;
+    RegisterClassExW(&wc);
+    /* fenetre ordinaire, jamais affichee : HWND_MESSAGE ne recoit pas TaskbarCreated */
+    g_appli = CreateWindowExW(0, INST_CLASSE_APPLI, L"DriverFacecam", WS_OVERLAPPED, 0, 0, 0, 0, NULL, NULL,
+                              instance, NULL);
+    if (!g_appli) {
+        jr_ecrire(ORIGINE, "appli : fenêtre cachée impossible à créer (erreur %lu)", (unsigned long)GetLastError());
         if (SUCCEEDED(hc)) CoUninitialize();
         if (verrou) CloseHandle(verrou);
         return 1;
     }
-    tick = SetTimer(NULL, 0, TICK_MS, minuteur);
-    g_recepteur = creer_recepteur(instance);
-    if (!g_recepteur || upd_check_async(g_recepteur, APP_VERSION) != 0)
-        jr_ecrire(ORIGINE, "fenêtre : recherche de mise à jour non lancée");
+    tray(NIM_ADD);
+    SetTimer(g_appli, TIMER_MAJ, UM_RECHERCHE_PREMIERE_MS, NULL);
+    jr_ecrire(ORIGINE, "appli démarrée (version %s%s)", APP_VERSION, c->fond ? ", sans fenêtre" : "");
+    if (c->maj) {
+        wchar_t v[32], t[64];
+        large(APP_VERSION, v, 32);
+        swprintf(t, 64, L"Mise \u00e0 jour vers v%ls faite.", v);
+        notifier(t);
+    }
+    if (!c->fond) ouvrir_fenetre();
     while (GetMessageW(&msg, NULL, 0, 0) > 0) {
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (tick) KillTimer(NULL, tick);
-    if (g_recepteur) DestroyWindow(g_recepteur);
-    lec_fermer();
-    jr_ecrire(ORIGINE, "fenêtre fermée");
+    jr_ecrire(ORIGINE, "appli fermée");
     if (SUCCEEDED(hc)) CoUninitialize();
     if (verrou) CloseHandle(verrou);
     return 0;
@@ -317,7 +591,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE precedente, PWSTR ligne, int a
     if (c.mode == IP_RELANCER) jr_choisir(JR_AUCUN);
     else jr_choisir(inst_eleve() ? JR_MODULE : JR_FENETRE);
     switch (c.mode) {
-    case IP_AUCUN: rc = inst_est_installe() ? fenetre(instance) : installer_depuis_telechargement(); break;
+    case IP_AUCUN: rc = inst_est_installe() ? appli(instance, &c) : installer_depuis_telechargement(c.maj); break;
     case IP_DESINSTALLER:
         rc = inst_eleve() ? avec_com(&c) : eleve(L"/desinstaller", L"D\u00e9sinstallation annul\u00e9e");
         break;

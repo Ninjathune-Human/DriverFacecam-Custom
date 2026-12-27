@@ -1,5 +1,5 @@
 /* ui.h - fenetre de reglage : fenetre Win32 qui heberge WebView2 et la page ui/index.html (copie de DriverSD-Neo).
-   Fermer la fenetre termine la boucle de messages (WM_QUIT). */
+   Fermer la fenetre libere WebView2 et appelle on_close ; l'appli residente continue. */
 #ifndef DFC_UI_H
 #define DFC_UI_H
 
@@ -13,7 +13,9 @@
 /* json : message de la page (UTF-8) ; files : chemins des fichiers joints (glisser-deposer). */
 typedef void (*ui_msg_fn)(const char *json, wchar_t **files, int nfiles);
 
-int ui_open(HINSTANCE inst, ui_msg_fn on_msg);
+/* Ouvre la fenetre, ou la ramene devant si elle est deja ouverte (0). on_close (peut etre NULL) : appele a sa
+   destruction, y compris quand WebView2 n'a pas pu s'afficher. */
+int ui_open(HINSTANCE inst, ui_msg_fn on_msg, void (*on_close)(void));
 void ui_close(void);
 int ui_is_open(void);
 void ui_post(const char *json);

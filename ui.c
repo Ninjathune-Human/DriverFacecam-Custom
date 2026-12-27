@@ -1,5 +1,5 @@
 /* ui.c - hote WebView2 en C (COBJMACROS, gestionnaires COM ecrits a la main). Copie de DriverSD-Neo : titre,
-   taille, dossier de donnees de WebView2 et fin de la boucle de messages a la fermeture. */
+   taille, dossier de donnees de WebView2 et rappel a la fermeture. */
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
@@ -31,6 +31,7 @@ static const IID IID_MsgHandler = { 0x57213f19, 0x00e6, 0x49fa, { 0x8e, 0x07, 0x
 static HWND g_hwnd;
 static HINSTANCE g_inst;
 static ui_msg_fn g_on_msg;
+static void (*g_on_close)(void);
 static ICoreWebView2Environment *g_env;
 static ICoreWebView2Controller *g_ctl;
 static ICoreWebView2 *g_wv;
@@ -62,8 +63,7 @@ static int dark_mode(void)
                     L"absent de ce PC.\n\nT\x00E9l\x00E9" L"charge-le ici :\n" \
                     L"https://developer.microsoft.com/microsoft-edge/webview2/"
 
-/* Creation asynchrone de WebView2 ratee : journal, message, puis fermeture (fin de l'application). Le message
-   passe avant DestroyWindow : WM_QUIT, poste par WM_DESTROY, fermerait la boite aussitot. */
+/* Creation asynchrone de WebView2 ratee : journal, message, puis fermeture de la fenetre. */
 static void echec_webview(const char *etape, HRESULT hr)
 {
     wchar_t m[256];
@@ -292,13 +292,13 @@ static LRESULT CALLBACK wnd_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     case WM_DESTROY:
         release_all();
         g_hwnd = NULL;
-        PostQuitMessage(0);             /* fermer la fenetre ferme l'application */
+        if (g_on_close) g_on_close();   /* l'appli residente continue */
         return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
 
-int ui_open(HINSTANCE inst, ui_msg_fn on_msg)
+int ui_open(HINSTANCE inst, ui_msg_fn on_msg, void (*on_close)(void))
 {
     WNDCLASSEXW wc;
     wchar_t cache[MAX_PATH];
@@ -313,6 +313,7 @@ int ui_open(HINSTANCE inst, ui_msg_fn on_msg)
     }
     g_inst = inst;
     g_on_msg = on_msg;
+    g_on_close = on_close;
     memset(&wc, 0, sizeof wc);
     wc.cbSize = sizeof wc;
     wc.lpfnWndProc = wnd_proc;
@@ -337,7 +338,6 @@ int ui_open(HINSTANCE inst, ui_msg_fn on_msg)
     }
     hr = CreateCoreWebView2EnvironmentWithOptions(NULL, cache[0] ? cache : NULL, NULL, &env_handler);
     if (FAILED(hr)) {
-        /* message avant DestroyWindow : WM_QUIT, poste par WM_DESTROY, fermerait la boite aussitot */
         jr_ecrire("appli", "fenêtre : runtime WebView2 introuvable (0x%08lx)", (unsigned long)hr);
         MessageBoxW(g_hwnd, MSG_RUNTIME, L"DriverFacecam", MB_OK | MB_ICONINFORMATION);
         DestroyWindow(g_hwnd);

@@ -19,6 +19,14 @@ extern "C" {
 #define INST_TACHE_REACTIVATION L"DriverFacecam - r\u00e9activation"
 #define INST_TACHE_RELANCE L"DriverFacecam - relance"
 
+/* Appli residente (une par session, droits de l'utilisateur) : fenetre cachee, que l'installeur et le
+   desinstalleur ferment (WM_CLOSE) ; lancement au demarrage de Windows (valeur Run de l'utilisateur, « --fond ») et
+   cle de l'utilisateur (premier lancement), retires par le desinstalleur. */
+#define INST_CLASSE_APPLI L"DriverFacecamAppli"
+#define INST_CLE_RUN L"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
+#define INST_VALEUR_RUN L"DriverFacecam"
+#define INST_CLE_APPLI L"Software\\DriverFacecam"
+
 #define INST_ANNULE (-1)        /* inst_lancer_eleve : confirmation Windows refusee */
 #define INST_ECHEC (-2)         /* inst_lancer_eleve : lancement impossible */
 
