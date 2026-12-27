@@ -161,6 +161,9 @@ footer {
   background: var(--surface); border-top: 1px solid var(--line);
 }
 footer .txt { flex: 1 0 100%; }
+footer .ligne { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; }
+footer .ligne .btn { flex: none; }
+#maj { flex: 1 0 100%; font-variant-numeric: tabular-nums; }   /* pleine largeur : le libelle change, pas la taille */
 #maj[hidden] { display: none; }
 
 /* ---- Confirmation dans la page ---- */
@@ -263,8 +266,12 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   </section>
 </main>
 <footer>
-  <div class="txt muted"><span id="version">Version</span> &middot; <span>R&eacute;appliqu&eacute;s &agrave; chaque branchement</span></div>
   <button class="btn" data-variant="secondaire" type="button" id="maj" hidden><span id="maj-t">Mettre &agrave; jour</span></button>
+  <div class="txt muted"><span id="version">Version</span> &middot; <span>R&eacute;appliqu&eacute;s &agrave; chaque branchement</span></div>
+  <div class="ligne">
+    <button class="btn" data-variant="secondaire" type="button" id="rechercher"><span>Rechercher une mise &agrave; jour</span></button>
+    <p class="msg inline" id="recherche-r" role="status" aria-live="polite"></p>
+  </div>
 </footer>
 <dialog id="dlg" aria-labelledby="dlg-texte">
   <p id="dlg-texte"></p>
@@ -353,11 +360,18 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     occupe($("etalonner"), !!(e && e.etat === "en_cours"));
     message("msg-correction", e, "Mesure en cours\u2026");
 
-    /* pied */
+    /* pied : ligne de mise a jour (au-dessus : rien ne bouge quand elle parait), version, recherche a la main */
     $("version").textContent = "Version " + (m.version || "");
-    const maj = m.maj && m.maj.version;
+    const maj = m.maj && m.maj.version ? m.maj : null;
     $("maj").hidden = !maj;
-    if (maj) $("maj-t").textContent = "Mettre \u00e0 jour (" + maj + ")";
+    if (maj) {
+      $("maj-t").textContent = maj.libelle || "Mettre \u00e0 jour vers v" + maj.version;
+      if (maj.actif === false) $("maj").setAttribute("aria-disabled", "true"); else $("maj").removeAttribute("aria-disabled");
+    }
+    const r = m.recherche || {};
+    occupe($("rechercher"), !!r.en_cours);
+    $("recherche-r").textContent = r.texte || "";
+    if (r.texte) $("recherche-r").title = r.texte; else $("recherche-r").removeAttribute("title");
     premier = false;
   }
 
@@ -448,6 +462,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     if (S && S.flux) confirmer("L'image de Facecam corrig\u00e9e sera coup\u00e9e quelques secondes.", "Mettre \u00e0 jour", () => post({ t: "maj" }));
     else post({ t: "maj" });
   });
+  $("rechercher").addEventListener("click", () => post({ t: "rechercher" }));
 
   /* Sections repliables */
   for (const t of document.querySelectorAll(".sec-t")) {
@@ -476,7 +491,8 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   const M = {
     t: "etat", statut: "active", flux: false, version: "1.0.12",
     image: { auto: false, kelvin: 5600, teinte: 0, luminosite: 128, contraste: 5 },
-    ips: 60, lissage: 60, masquage: true, pixels: 54, relance: true, op: null, maj: null
+    ips: 60, lissage: 60, masquage: true, pixels: 54, relance: true, op: null, maj: null,
+    recherche: { en_cours: false, texte: "" }
   };
   let avant = null;
   window.__mockState = () => JSON.parse(JSON.stringify(M));
@@ -499,6 +515,10 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
         }, 1200);
         break;
       case "garder": M.op = null; send(); break;
+      case "rechercher":
+        M.recherche = { en_cours: true, texte: "" }; send();
+        setTimeout(() => { M.recherche = { en_cours: false, texte: "DriverFacecam est \u00e0 jour." }; send(); }, 800);
+        break;
       case "annuler": if (avant) Object.assign(M.image, avant, { teinte: M.image.teinte }); M.op = null; send(); break;
       case "etalonner":
         M.op = { type: "etalonner", etat: "en_cours" }; send();

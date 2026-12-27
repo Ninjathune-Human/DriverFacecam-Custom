@@ -16,7 +16,10 @@ LONG_T = LONG
 
 BASE = {"t": "etat", "statut": "active", "flux": False, "version": "1.0.12",
         "image": {"auto": False, "kelvin": 5600, "teinte": 0, "luminosite": 128, "contraste": 5},
-        "ips": 60, "lissage": 60, "masquage": True, "pixels": 54, "relance": True, "op": None, "maj": None}
+        "ips": 60, "lissage": 60, "masquage": True, "pixels": 54, "relance": True, "op": None, "maj": None,
+        "recherche": {"en_cours": False, "texte": ""}}
+MAJ = {"version": "1.0.13", "libelle": "Mettre \u00e0 jour vers v1.0.13", "actif": True}
+TELECH = {"version": "1.0.13", "libelle": "T\u00e9l\u00e9chargement\u2026 42\u00a0%", "actif": False}
 
 
 def check(cond, msg):
@@ -304,12 +307,37 @@ def run(browser, touch):
           "pied sans mise a jour")
     check(visible("text=1.0.12"), "version")
     check(page.locator("#desinstaller").count() == 0 and not visible("text=D\u00e9sinstaller"), "pas de Desinstaller")
-    recv(etat(maj={"version": "1.0.13"}, flux=False))
-    check(visible("text=Mettre \u00e0 jour (1.0.13)"), "bouton de mise a jour")
+    check(visible("text=Rechercher une mise \u00e0 jour"), "bouton de recherche")
+    rech = box("#rechercher")
+    recv(etat(maj=MAJ, flux=False))
+    check(visible("text=Mettre \u00e0 jour vers v1.0.13"), "ligne de mise a jour")
     check(abs(box("#etalonner")["y"] - av["#etalonner"]["y"]) < 0.5, "la mise a jour ne deplace pas les commandes")
+    check(box("#rechercher") == rech, "la ligne de mise a jour ne deplace pas la recherche")
+    largeur = box("#maj")["width"]
     page.click("#maj")
     check(last() == {"t": "maj"} and page.locator("dialog[open]").count() == 0, f"maj sans flux : {last()}")
-    recv(etat(maj={"version": "1.0.13"}, flux=True))
+    # pendant le telechargement : avancement, commande inactive, meme largeur
+    recv(etat(maj=TELECH))
+    check(visible("text=T\u00e9l\u00e9chargement\u2026 42\u00a0%"), "avancement du telechargement")
+    check(page.get_attribute("#maj", "aria-disabled") == "true", "maj inactive pendant le telechargement")
+    check(abs(box("#maj")["width"] - largeur) < 0.5, "largeur de la ligne de mise a jour inchangee")
+    n = len(sent())
+    page.click("#maj", force=True)
+    check(len(sent()) == n, "maj inactive : rien n'est envoye")
+    recv(etat(maj=dict(TELECH, libelle="Installation\u2026")))
+    check(visible("text=Installation\u2026"), "installation")
+    # recherche a la main : envoi, occupee, resultat a cote du bouton
+    recv(etat())
+    page.click("#rechercher")
+    check(last() == {"t": "rechercher"}, f"rechercher : {last()}")
+    recv(etat(recherche={"en_cours": True, "texte": ""}))
+    check(page.get_attribute("#rechercher", "aria-busy") == "true", "recherche en cours")
+    check(abs(box("#rechercher")["width"] - rech["width"]) < 0.5, "largeur de la recherche inchangee")
+    recv(etat(recherche={"en_cours": False, "texte": "DriverFacecam est \u00e0 jour."}))
+    check(page.get_attribute("#rechercher", "aria-busy") is None and visible("text=DriverFacecam est \u00e0 jour."),
+          "resultat de la recherche")
+    check(box("#rechercher") == rech, "le resultat ne deplace pas la recherche")
+    recv(etat(maj=MAJ, flux=True))
     n = len(sent())
     page.click("#maj")
     check(visible("text=L'image de Facecam corrig\u00e9e sera coup\u00e9e quelques secondes"), "confirmation maj pendant le flux")
