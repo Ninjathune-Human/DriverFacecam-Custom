@@ -58,6 +58,8 @@
    heritage (pas de sous-cle) : SetSecurityInfo n'a rien a propager. */
 #define CLE_DRIVER L"SOFTWARE\\DriverFacecam"
 #define VALEUR_RELANCE L"DerniereRelance"
+#define VALEUR_UTILISATEUR L"Utilisateur"      /* SID de l'utilisateur qui a installe : sa valeur Run, retiree a la
+                                                   desinstallation */
 #define SDDL_CLE_DRIVER L"O:BAD:P(A;;KA;;;SY)(A;;KA;;;BA)"
 #define JOURNAL_TEXTE L"C:\\ProgramData\\DriverFacecam\\journal.log"
 
@@ -1108,6 +1110,44 @@ static HRESULT creer_taches(const wchar_t *compte)
     return hr;
 }
 
+/* --- Appli residente --------------------------------------------------------------------------------- */
+
+/* Ferme l'appli residente de la session (installation, desinstallation) et attend sa fin, 5 s au plus : elle
+   libere l'exe, la camera et son icone. */
+static void fermer_appli(void)
+{
+    const HWND w = FindWindowW(INST_CLASSE_APPLI, NULL);
+    DWORD pid = 0, r;
+    HANDLE p;
+    if (!w) return;
+    GetWindowThreadProcessId(w, &pid);
+    p = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    PostMessageW(w, WM_CLOSE, 0, 0);
+    r = p ? WaitForSingleObject(p, 5000) : WAIT_FAILED;
+    jr_ecrire(ORIGINE, "  appli résidente fermée%s", r == WAIT_OBJECT_0 ? "" : " (fin non confirmée)");
+    if (p) CloseHandle(p);
+}
+
+/* Retire le lancement au demarrage et la cle de l'appli d'un profil (HKEY_USERS\<SID>, ou HKCU si sid est NULL). */
+static void retirer_demarrage(const wchar_t *sid)
+{
+    wchar_t cle[256];
+    HKEY k;
+    char a[200];
+    const HKEY racine = sid ? HKEY_USERS : HKEY_CURRENT_USER;
+    LSTATUS s;
+    swprintf(cle, 256, L"%ls%ls" INST_CLE_RUN, sid ? sid : L"", sid ? L"\\" : L"");
+    s = RegOpenKeyExW(racine, cle, 0, KEY_SET_VALUE, &k);
+    if (s == ERROR_SUCCESS) {
+        s = RegDeleteValueW(k, INST_VALEUR_RUN);
+        RegCloseKey(k);
+    }
+    swprintf(cle, 256, L"%ls%ls" INST_CLE_APPLI, sid ? sid : L"", sid ? L"\\" : L"");
+    RegDeleteTreeW(racine, cle);
+    jr_ecrire(ORIGINE, "  lancement au démarrage retiré pour %s (%ld)",
+              sid ? u8(sid, a, sizeof a) : "l'utilisateur courant", (long)s);
+}
+
 /* Mise de cote d'un dossier trouve a un autre proprietaire : journal et avertissement (aucune poignee de garde
    n'est ouverte a ce moment). */
 static void signaler_ancien(const wchar_t *dossier, const wchar_t *ancien)
@@ -1156,7 +1196,8 @@ static int installer(const wchar_t *sid, unsigned long majeur, unsigned long bui
     /* 2. retrait de l'essai */
     retirer_essai();
 
-    /* 3. copie */
+    /* 3. copie, l'appli residente fermee (l'installeur sans droits la relance ensuite) */
+    fermer_appli();
     jr_ecrire(ORIGINE, "installation : copie dans %s", u8(INST_DIR, a, sizeof a));
     if (!CreateDirectoryW(INST_DIR, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)
         return echec(L"dossier " INST_DIR, GetLastError());
@@ -1179,9 +1220,12 @@ static int installer(const wchar_t *sid, unsigned long majeur, unsigned long bui
     jr_ecrire(ORIGINE, "installation : source d'événements DriverFacecam (%ld)", (long)s);
     if (s != ERROR_SUCCESS) avertir(erreurs, 512, L"source d'\u00e9v\u00e9nements", (DWORD)s);
     s = ouvrir_cle_driver(&k, 1);
+    if (s == ERROR_SUCCESS) {
+        s = ecrire_texte(k, VALEUR_UTILISATEUR, REG_SZ, sid);
+        RegCloseKey(k);
+    }
     jr_ecrire(ORIGINE, "installation : clé HKLM\\SOFTWARE\\DriverFacecam (%ld)", (long)s);
-    if (s == ERROR_SUCCESS) RegCloseKey(k);
-    else avertir(erreurs, 512, L"cl\u00e9 de la relance", (DWORD)s);
+    if (s != ERROR_SUCCESS) avertir(erreurs, 512, L"cl\u00e9 de la relance", (DWORD)s);
 
     /* 7. taches planifiees */
     hr = creer_taches(compte);
@@ -1228,7 +1272,15 @@ int inst_desinstaller(void)
     ITaskFolder *racine;
     HRESULT hr;
     int oui;
+    wchar_t sid[200];
+    DWORD n = sizeof sid;
     jr_ecrire(ORIGINE, "désinstallation de DriverFacecam %s", version_app);
+    fermer_appli();
+    /* lancement au demarrage : l'utilisateur qui a installe (cle supprimee plus bas), et celui-ci */
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, CLE_DRIVER, VALEUR_UTILISATEUR, RRF_RT_REG_SZ, NULL, sid, &n) == ERROR_SUCCESS
+        && ip_sid_valide(sid))
+        retirer_demarrage(sid);
+    retirer_demarrage(NULL);
     vc_retirer(VC_CLSID);
     vc_retirer(VC_ESSAI_CLSID);                        /* l'essai, s'il est encore declare */
     hr = planificateur(&svc, &racine);
