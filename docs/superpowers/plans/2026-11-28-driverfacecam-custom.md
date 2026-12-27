@@ -385,6 +385,20 @@ CHECK(journal_au_dela_de_1Mo_devient_old() && taille(L"journal.log") < 1048576);
   Corriger ce qui échoue en partant d'un test qui reproduit le problème quand c'est possible.
 - [ ] **Étape 5 : commit** « Installation, réactivation, relance et désinstallation ».
 
+### Task 9 bis: images/s et teinte dans le module (ajout du 27/12)
+
+**Fichiers :**
+- Modifier : `reglages.h`, `reglages.c`, `tests/test_reglages.c`, `vcam.cpp` (descripteur filtré), `pipeline.c`, `tests/test_pipeline.c` (ou le test existant de la chaîne)
+- Créer : `teinte.h`, `teinte.c`, `tests/test_teinte.c` (ajoutés à `tests/pure.list`, `build.cmd`, `tools/build-mingw.sh`, `tools/check-mingw.sh` comme les autres modules purs du module)
+
+**Interfaces :**
+- Produit (`reglages.h`) : champs `int ips;` (30 ou 60, **60 par défaut**, autre valeur lue → 60) et `int teinte;` dans `image_vals` (-100 à 100, 0 par défaut, borné) ; JSON `"ips":60` à la racine et `"teinte":0` dans l'objet image ; un ancien `reglages.json` sans ces champs se lit sans erreur ; `#define RG_DEF_TEINTE 0`, `#define RG_IPS_DEFAUT 60`.
+- Produit (`teinte.h`) : `void te_appliquer(frame *f, int teinte);` sur NV12, YUY2, UYVY et RGB32 (types de `frame.h`) : à 0 l'image n'est pas touchée ; positif tire vers le magenta, négatif vers le vert, à ±100 l'écart reste modéré (même ordre que StreamLight : canal atténué gardant environ 65 %). En YUV, décalage des deux chrominances dans le même sens (magenta : U et V augmentent ; vert : diminuent), borné à 16..240 ; en RGB32, gain du vert (magenta : vert atténué ; vert : rouge et bleu atténués). Table précalculée par valeur de teinte, pas de calcul flottant par pixel.
+- Module : `pipeline.c` applique `te_appliquer` après le lissage, avec la teinte des réglages relus (prise en compte en moins d'une seconde, comme le lissage). `vcam.cpp` : le descripteur filtré ne garde que les types dont la cadence vaut `ips` (à 0,5 i/s près), lu dans les réglages à la création de la source ; si aucun type ne correspond, garder tous les types non compressés (jamais de caméra sans format) et le journaliser.
+
+- [ ] Tests d'abord (gcc) : aller-retour JSON avec `ips` et `teinte` ; ancien JSON → 60 et 0 ; `ips` 45 → 60 ; `teinte` 150 → 100. `te_appliquer` à 0 : image identique octet pour octet sur les quatre formats ; +100 sur un gris NV12 : U et V augmentent, Y inchangé ; -100 : diminuent ; bornes 16..240 respectées ; RGB32 +100 : vert < rouge = bleu sur un gris. Choix du descripteur : fonction pure de sélection des types par cadence (liste de types en entrée, indices gardés en sortie), avec le cas « aucun ne correspond ».
+- [ ] `tests/run.sh`, `tools/check-mingw.sh`, CI verte. Commit « Images/s et teinte dans le module ».
+
 ### Task 10: page de réglage
 
 **Fichiers :**
@@ -393,16 +407,17 @@ CHECK(journal_au_dela_de_1Mo_devient_old() && taille(L"journal.log") < 1048576);
 **Interfaces :**
 - Produit, messages de la page vers l'exe (consommés par la tâche 11) :
   - `{"t":"pret"}` au chargement ;
-  - `{"t":"image","auto":false,"kelvin":5600,"luminosite":128,"contraste":5}` : pendant le glissé au plus toutes les 150 ms, et au lâcher ;
+  - `{"t":"image","auto":false,"kelvin":5600,"teinte":0,"luminosite":128,"contraste":5}` : pendant le glissé au plus toutes les 150 ms, et au lâcher ;
+  - `{"t":"ips","valeur":30|60}` ; `{"t":"reinitialiser"}` (ajouts du 27/12) ;
   - `{"t":"proposer"}`, `{"t":"garder"}`, `{"t":"annuler"}`, `{"t":"etalonner"}` ;
   - `{"t":"masquage","actif":true}`, `{"t":"lissage","force":60}` (même cadence que `image`) ;
   - `{"t":"maj"}`, `{"t":"desinstaller"}`.
-- Produit, message de l'exe vers la page : `{"t":"etat","statut":"active"|"absente"|"gelee","flux":true,"version":"1.0.12","image":{"auto":false,"kelvin":5600,"luminosite":128,"contraste":5},"lissage":60,"masquage":true,"pixels":54,"relance":true,"op":null | {"type":"proposer"|"etalonner","etat":"en_cours"|"fini"|"echec","message":"…"},"maj":null | {"version":"1.0.13"}}`.
+- Produit, message de l'exe vers la page : `{"t":"etat","statut":"active"|"absente"|"gelee","flux":true,"version":"1.0.12","image":{"auto":false,"kelvin":5600,"teinte":0,"luminosite":128,"contraste":5},"ips":60,"lissage":60,"masquage":true,"pixels":54,"relance":true,"op":null | {"type":"proposer"|"etalonner","etat":"en_cours"|"fini"|"echec","message":"…"},"maj":null | {"version":"1.0.13"}}`.
 - Pont simulé hors WebView2 : `window.__sent` reçoit les messages envoyés, `window.__recv(msg)` injecte un message de l'exe, état de démonstration au chargement.
 
 Page selon la maquette validée (§8 de la conception) :
 - En-tête « DriverFacecam », point de couleur et libellé : « Facecam corrigée active », « Facecam absente », « Facecam gelée » (suivi de « débranche-la et rebranche-la » si `relance` vaut false).
-- Section « Image », repliable avec chevron : balance des blancs (curseur 2800 à 12 500 K au pas de 100, valeur en K, interrupteur Auto qui désactive le curseur), luminosité (0 à 255), contraste (0 à 10), ligne de message, « Proposer une correction » à droite, seul bouton principal. Opération en cours : bouton en `aria-busy`. Fini : « Garder » prend la place exacte de « Proposer une correction », « Annuler » à côté, curseurs sur les valeurs proposées. Échec : message, bouton rétabli.
+- Section « Image », repliable avec chevron : « Images/s » en deux boutons segmentés 30 · 60 (bouton pressé = valeur en cours) avec la ligne discrète « Pris en compte à la prochaine ouverture de la caméra », balance des blancs (curseur 2800 à 12 500 K au pas de 100, valeur en K, interrupteur Auto qui désactive le curseur), teinte (-100 à 100, double-clic ou double toucher : retour à 0), luminosité (0 à 255), contraste (0 à 10), ligne de message, « Réinitialiser » (secondaire) puis « Proposer une correction » à droite, seul bouton principal. Opération en cours : bouton en `aria-busy`. Fini : « Garder » prend la place exacte de « Proposer une correction », « Annuler » à côté, curseurs sur les valeurs proposées. Échec : message, bouton rétabli.
 - Section « Correction », repliable avec chevron : « Pixels chauds » (nombre masqué, « référence zoom 100 % », interrupteur), « Étalonner » (confirmation dans la page « Couvre l'objectif, puis Étalonner »), « Lissage » (curseur 0 à 100).
 - Pied : version, « Réappliqués à chaque branchement », place du bouton « Mettre à jour (1.0.13) » quand une version existe ; si `flux`, confirmation dans la page « L'image de Facecam corrigée sera coupée quelques secondes ». « Désinstaller » (variante destructive, toujours visible, confirmation dans la page) : il n'était pas sur la maquette, le montrer à l'utilisateur à l'étape 6.
 
@@ -446,7 +461,7 @@ assert console_errors() == []
 - Produit (`uimsg.h`, sans Windows) :
   - `typedef struct { reglages reg; etat etat; int etat_ok; int facecam; int pixels; int relance; char version[32]; char maj[32]; long long op_id; long long op_depuis; int op_lecteur; } um_modele;` (`facecam` : Facecam branchée ; `pixels` : nombre de points de `pixels.txt`, relu après un étalonnage réussi ; `relance` : 1 si la tâche « relance » existe)
   - `typedef enum { UA_RIEN, UA_REGLAGES, UA_COMMANDE, UA_MAJ, UA_DESINSTALLER } ua_type;` `typedef struct { ua_type type; commande cmd; int lecteur; } um_action;` (`lecteur` à 1 : ouvrir « Facecam corrigée » avant d'écrire la commande, car aucun flux n'est frais)
-  - `int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, um_action *out)` : `image` met à jour `reg.image` avec `image_gardee = 1` ; `garder` copie `etat.op.proposition` dans `reg.image` ; `masquage` et `lissage` modifient `reg` ; ces quatre donnent `UA_REGLAGES`. `proposer`, `annuler`, `etalonner` donnent `UA_COMMANDE` avec un nouvel `id` (horloge en ms). Message inconnu ou illisible : `UA_RIEN`.
+  - `int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, um_action *out)` : `image` met à jour `reg.image` (teinte comprise) avec `image_gardee = 1` ; `ips` met à jour `reg.ips` ; `reinitialiser` remet `reg.image` aux valeurs `RG_DEF_*` (teinte 0) avec `image_gardee = 1`, sans toucher `ips` ; ces deux donnent `UA_REGLAGES` ; `garder` copie `etat.op.proposition` dans `reg.image` ; `masquage` et `lissage` modifient `reg` ; ces quatre donnent `UA_REGLAGES`. `proposer`, `annuler`, `etalonner` donnent `UA_COMMANDE` avec un nouvel `id` (horloge en ms). Message inconnu ou illisible : `UA_RIEN`.
   - `int um_tick(um_modele *m, long long now_ms)` : une opération sans réponse depuis 12 s passe en échec « La caméra ne répond pas » ; renvoie 1 si l'état affiché a changé.
   - `char *um_etat_json(const um_modele *m, long long now_ms)` : le message `etat` de la tâche 10.
 - Produit (`lecteur.h`) : `int lec_ouvrir(void)` (lecture de « Facecam corrigée » en 1920 × 1080 par `IMFSourceReader` dans un fil, images jetées) ; `void lec_fermer(void)` ; `int lec_ouvert(void)`.

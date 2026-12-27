@@ -156,6 +156,11 @@ La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la m�
   - cibles **(Choix de Claude)** : couleur moyenne neutre sur les zones ni sombres ni saturées ; luminance moyenne pondérée au centre autour de 45 % ; étendue entre les centiles 2 et 98 d'environ 85 % de la plage, avec moins de 1 % de pixels écrêtés ;
   - la proposition coupe la balance des blancs automatique ;
   - « Garder » prend la place exacte de « Proposer une correction », « Annuler » à côté ; « Annuler » rétablit les valeurs précédentes, y compris l'état Auto.
+- **Ajouts validés le 27/12** (« Oui ») :
+  - **Images/s : 30 · 60**, deux boutons en tête de la section Image, **60 par défaut**. « Facecam corrigée » n'annonce plus que les formats à ce rythme ; le changement vaut à la prochaine ouverture de la caméra par l'application (ligne discrète dans la fenêtre : « Pris en compte à la prochaine ouverture de la caméra »).
+  - **Teinte** (vert ↔ magenta), de -100 à 100, 0 par défaut, sous la balance des blancs, comme dans StreamLight. La Facecam n'a pas cette commande : le module la calcule sur la chrominance de l'image, après le lissage ; à 0, image strictement inchangée.
+  - **« Réinitialiser »** (bouton secondaire, à gauche de « Proposer une correction ») : remet balance des blancs, luminosité, contraste aux valeurs de la caméra (Auto, 128, 3) et la teinte à 0 ; ne touche pas aux images/s.
+  - **(Choix de Claude)** Pas de miroir (StreamLight le gère par scène, Teams retourne l'image lui-même) ; fenêtre non résidente, sans icône près de l'horloge.
 - **Réglages gardés** : enregistrés dans la configuration et **réappliqués à chaque branchement** par la réactivation. Mention en bas de la fenêtre : « Réappliqués à chaque branchement ».
 - Pas d'aperçu dans la fenêtre : l'utilisateur voit l'effet dans OBS ou Teams.
 
@@ -181,7 +186,7 @@ La fenêtre est une interface HTML dans WebView2, comme DriverSD-Neo, pour la m�
 Maquette validée par l'utilisateur :
 
 - **En-tête** : « DriverFacecam » et l'état de la caméra (point de couleur et libellé).
-- **Section « Image »**, repliable avec chevron : balance des blancs (curseur, valeur en K, interrupteur Auto), luminosité, contraste, ligne de message, puis « Proposer une correction » à droite.
+- **Section « Image »**, repliable avec chevron : images/s (30 · 60), balance des blancs (curseur, valeur en K, interrupteur Auto), teinte, luminosité, contraste, ligne de message, puis « Réinitialiser » et « Proposer une correction » à droite (ajouts du 27/12, §7.5).
 - **Section « Correction »**, repliable avec chevron : « Pixels chauds » (nombre masqué, zoom de référence, interrupteur), bouton « Étalonner », « Lissage » (curseur 0 à 100).
 - **Pied** : numéro de version, « Réappliqués à chaque branchement », et emplacement du bouton de mise à jour quand une version existe.
 - Ouverte à la demande depuis le menu Démarrer ; fermer la fenêtre ferme l'application.
