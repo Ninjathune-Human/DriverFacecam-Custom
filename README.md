@@ -16,7 +16,7 @@ Windows 11 22H2 ou plus récent / or later. Facecam de première génération un
 ## Licences / Licenses
 
 - DriverFacecam Custom : [MIT](LICENSE), © 2026 Ninjathune.
-- Instrument Sans (fenêtre, page, bannière / window, page, banner) : SIL Open Font License 1.1.
+- Instrument Sans (fenêtre, page, bannière / window, page, banner) : © 2022 The Instrument Sans Project Authors, [SIL Open Font License 1.1](https://openfontlicense.org).
 - Caméra virtuelle d'après l'exemple Microsoft « HWMediaSource » / virtual camera based on Microsoft's "HWMediaSource" sample ([Windows-Camera](https://github.com/microsoft/Windows-Camera), MIT).
 
 Elgato et Facecam sont des marques de leur propriétaire ; projet indépendant, non affilié à Elgato. / Elgato and Facecam are trademarks of their owner; independent project, not affiliated with Elgato.

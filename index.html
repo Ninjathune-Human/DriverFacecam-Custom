@@ -243,21 +243,21 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
         <div><dt>Programme</dt><dd><code>C:\Program Files\DriverFacecam\</code> : <code>DriverFacecam.exe</code> (fenêtre, installation, désinstallation) et <code>FacecamVCam.dll</code> (module de « Facecam corrigée »).</dd></div>
         <div><dt>Journal et étalonnage</dt><dd><code>C:\ProgramData\DriverFacecam\</code> : <code>journal.log</code>, état de la caméra, liste des pixels chauds.</dd></div>
         <div><dt>Réglages</dt><dd><code>C:\ProgramData\DriverFacecam\reglages\</code> : réglages, commandes de la fenêtre et <code>journal-fenetre.log</code>.</dd></div>
-        <div><dt>Données de la fenêtre</dt><dd><code>%LOCALAPPDATA%\DriverFacecam\WebView2\</code>, pour votre session.</dd></div>
-        <div><dt>Tâches planifiées</dt><dd>« DriverFacecam : réactivation », à l'ouverture de session, redéclare « Facecam corrigée ». « DriverFacecam : relance » redémarre la Facecam quand elle gèle.</dd></div>
-        <div><dt>Windows</dt><dd>Raccourci du menu Démarrer, entrée dans Applications installées, source « DriverFacecam » du journal d'événements.</dd></div>
+        <div><dt>Données de la fenêtre</dt><dd><code>%LOCALAPPDATA%\DriverFacecam\WebView2\</code>, pour votre session. La désinstallation le laisse : supprimez-le à la main si vous le souhaitez.</dd></div>
+        <div><dt>Tâches planifiées</dt><dd>« DriverFacecam - réactivation », à l'ouverture de session, redéclare « Facecam corrigée ». « DriverFacecam - relance » redémarre la Facecam quand elle gèle.</dd></div>
+        <div><dt>Windows</dt><dd>Raccourci du menu Démarrer, entrée dans Applications installées, source « DriverFacecam » du journal d'événements. Clés de registre dans <code>HKLM\SOFTWARE</code> : <code>DriverFacecam</code>, enregistrement COM du module sous <code>Classes\CLSID</code>, entrée <code>Microsoft\Windows\CurrentVersion\Uninstall\DriverFacecam</code>.</dd></div>
       </dl>
     </section>
 
     <section id="desinstallation">
       <h2>Désinstallation</h2>
-      <p class="intro">Paramètres, Applications, Applications installées : DriverFacecam Custom, puis Désinstaller, et confirmez la demande de Windows. La caméra virtuelle, les tâches et les fichiers du programme sont retirés. Une question propose de supprimer aussi les réglages et l'étalonnage ; répondez Non pour les retrouver après une réinstallation.</p>
+      <p class="intro">Paramètres, Applications, Applications installées : DriverFacecam Custom, puis Désinstaller, et confirmez la demande de Windows. La caméra virtuelle, les tâches et les fichiers du programme sont retirés. Une question propose de supprimer aussi les réglages et l'étalonnage ; répondez Non pour les retrouver après une réinstallation. Les données de la fenêtre, dans <code>%LOCALAPPDATA%\DriverFacecam\WebView2\</code>, restent : supprimez ce dossier à la main si vous le souhaitez.</p>
     </section>
 
     <section id="depannage">
       <h2>Dépannage</h2>
       <dl class="rows">
-        <div><dt>« Facecam gelée »</dt><dd><p>La Facecam s'arrête parfois d'elle-même quand une application la redémarre trop vite. DriverFacecam espace les démarrages, détecte le gel et redémarre la Facecam tout seul en quelques secondes.</p><p>Si la fenêtre affiche « Facecam gelée : débranche-la et rebranche-la », le redémarrage n'a pas suffi : débranchez la Facecam, puis rebranchez-la. « Facecam corrigée » revient seule, avec ses réglages.</p></dd></div>
+        <div><dt>« Facecam gelée »</dt><dd><p>La Facecam s'arrête parfois d'elle-même quand une application la redémarre trop vite. DriverFacecam espace les démarrages ; si aucune image n'arrive 4 secondes après un démarrage, le module détecte le gel et redémarre la Facecam automatiquement, au plus une fois toutes les 2 minutes.</p><p>Si « Facecam gelée » reste affiché, avec ou sans « débranche-la et rebranche-la », débranchez la Facecam, puis rebranchez-la. « Facecam corrigée » revient seule, avec ses réglages.</p></dd></div>
         <div><dt>« Facecam absente »</dt><dd>La Facecam n'est pas branchée, ou Windows ne la voit pas. Rebranchez-la.</dd></div>
         <div><dt>Teams ne propose pas « Facecam corrigée »</dt><dd>Quittez complètement Teams, puis relancez-le. Si elle manque toujours, fermez votre session Windows et rouvrez-la : la tâche de réactivation la redéclare.</dd></div>
         <div><dt>La fenêtre ne s'ouvre pas</dt><dd>Elle utilise le runtime Microsoft Edge WebView2, présent sur Windows 11. S'il manque, la fenêtre l'indique.</dd></div>
@@ -277,7 +277,7 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
   </main>
 
   <footer>
-    <p>Caméra virtuelle sur le modèle de l'exemple Microsoft « HWMediaSource » (<a href="https://github.com/microsoft/Windows-Camera">Windows-Camera</a>). Police Instrument Sans, licence SIL Open Font License. DriverFacecam Custom est sous licence <a href="https://github.com/Ninjathune-Human/DriverFacecam-Custom/blob/main/LICENSE">MIT</a>.</p>
+    <p>Caméra virtuelle sur le modèle de l'exemple Microsoft « HWMediaSource » (<a href="https://github.com/microsoft/Windows-Camera">Windows-Camera</a>). Police Instrument Sans, © 2022 The Instrument Sans Project Authors (<a href="https://github.com/Instrument/instrument-sans">instrument-sans</a>), incluse dans la page sous licence <a href="https://openfontlicense.org">SIL Open Font License 1.1</a>. DriverFacecam Custom est sous licence <a href="https://github.com/Ninjathune-Human/DriverFacecam-Custom/blob/main/LICENSE">MIT</a>.</p>
     <p>Elgato et Facecam sont des marques de leur propriétaire. DriverFacecam Custom est un projet indépendant, non affilié à Elgato.</p>
   </footer>
 </div>
