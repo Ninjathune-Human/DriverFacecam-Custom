@@ -1,7 +1,7 @@
 """Inclut Instrument Sans (OFL) dans ui/index.html, reduite aux caracteres latins et francais.
 
-Usage : python3 tools/fonts.py CHEMIN_DU_DEPOT_instrument-sans
-(depot : https://github.com/Instrument/instrument-sans)
+Usage : python3 tools/fonts.py CHEMIN_DU_DEPOT_instrument-sans [PAGE...]
+(depot : https://github.com/Instrument/instrument-sans ; PAGE : ui/index.html par defaut, index.html pour la page)
 Remplace le contenu de <style id="fonts">...</style> par deux @font-face (400 et 600) en woff2 base64.
 """
 import base64
@@ -42,13 +42,15 @@ def main():
         faces.append("@font-face{font-family:\"Instrument Sans\";font-style:normal;font-weight:%d;font-display:block;"
                      "src:url(data:font/woff2;base64,%s) format(\"woff2\");}" % (weight, b64))
         print(f"{name} : {len(data)} octets")
-    html = PAGE.read_text(encoding="utf-8")
-    html, n = re.subn(r'<style id="fonts">.*?</style>',
-                      lambda m: '<style id="fonts">/* Instrument Sans, SIL Open Font License 1.1 */' + "".join(faces) + "</style>",
-                      html, count=1, flags=re.S)
-    if n != 1:
-        sys.exit("balise <style id=\"fonts\"> introuvable")
-    PAGE.write_text(html, encoding="utf-8")
+    pages = [ROOT / a for a in sys.argv[2:]] or [PAGE]
+    for page in pages:
+        html = page.read_text(encoding="utf-8")
+        html, n = re.subn(r'<style id="fonts">.*?</style>',
+                          lambda m: '<style id="fonts">/* Instrument Sans, SIL Open Font License 1.1 */' + "".join(faces) + "</style>",
+                          html, count=1, flags=re.S)
+        if n != 1:
+            sys.exit(f"balise <style id=\"fonts\"> introuvable dans {page.name}")
+        page.write_text(html, encoding="utf-8")
 
 
 if __name__ == "__main__":
