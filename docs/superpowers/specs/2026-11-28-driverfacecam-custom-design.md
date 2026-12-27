@@ -193,6 +193,23 @@ Maquette validée par l'utilisateur :
 - Respect du cahier des charges design de l'utilisateur : boutons pilule, un seul bouton principal, chevrons d'état, commandes qui ne changent jamais de place, souris, clavier et tactile.
 - **(Choix de Claude)** Police Instrument Sans et thème clair ou sombre selon Windows, comme DriverSD-Neo.
 
+### 8 bis. Icône dans la zone de notification et mise à jour intégrée (validé le 27/12, 11 h 40)
+
+Remplace la règle « fenêtre non résidente » du §7.5.
+
+- **Appli résidente**, sur le modèle de DriverSD-Neo : un processus par session, droits de l'utilisateur, icône de caméra monochrome dans les icônes cachées, qui suit le thème clair ou sombre et revient après un redémarrage de l'Explorateur (`TaskbarCreated`).
+- **Clic gauche** : ouvre la fenêtre de réglage (ou la ramène devant). Fermer la fenêtre libère WebView2 et le lecteur ; l'icône reste.
+- **Clic droit** : menu « Mettre à jour vers vX » (seulement si une version est disponible ; grisé « en cours » pendant l'opération), état de la caméra (non cliquable), « Lancer au démarrage de Windows » (case, cochée au premier lancement), « Quitter ».
+- **Une seule copie** : relancer l'exe (menu Démarrer) ouvre la fenêtre de la copie déjà lancée et s'arrête. Le lancement au démarrage de Windows n'ouvre pas la fenêtre.
+- **Mise à jour**, sur le modèle de StreamLight :
+  - recherche 60 s après le démarrage, puis une fois par jour ;
+  - version disponible : point sur l'icône, ligne « Mettre à jour vers vX » dans la fenêtre et dans le menu ;
+  - pendant l'opération : « Téléchargement… N % », puis « Installation… », commande inactive ;
+  - bas de la fenêtre : « Version 1.0.N », bouton « Rechercher une mise à jour », résultat (« DriverFacecam est à jour. », « Mise à jour disponible : vX. », « Recherche impossible : vérifie la connexion à Internet. ») ;
+  - caméra utilisée : confirmation actuelle gardée ;
+  - après l'installation, l'appli se relance seule (sans ouvrir la fenêtre) et annonce « Mise à jour vers vX faite. » par une notification de l'icône.
+- **Désinstallation** : ferme l'appli résidente avant de supprimer les fichiers, et retire le lancement au démarrage.
+
 ## 9. Publication et mises à jour
 
 - Dépôt `ninjathune-human/DriverFacecam-Custom`, compilé par GitHub Actions, version `v1.0.N` (N = numéro du workflow). Bannière, `index.html` pour GitHub Pages, README en français.
