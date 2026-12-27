@@ -63,7 +63,6 @@ body {
 .btn:has(> :is(svg, img, .btn-icon):last-child) { padding-inline-end: var(--btn-pad-icon); }
 .btn[data-variant="secondaire"] { --btn-bg: var(--surface); --btn-fg: var(--text); box-shadow: inset 0 0 0 1.5px var(--line-2); }
 .btn[data-variant="discret"] { --btn-bg: transparent; --btn-fg: var(--text); }
-.btn[data-variant="destructif"] { --btn-bg: transparent; --btn-fg: var(--danger); box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--danger), transparent 55%); }
 @media (hover: hover) { .btn:not([aria-disabled="true"]):not([aria-busy="true"]):hover { background: color-mix(in oklab, var(--btn-bg), var(--btn-fg) 8%); } }
 .btn:active { scale: .97; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -162,7 +161,6 @@ footer {
   background: var(--surface); border-top: 1px solid var(--line);
 }
 footer .txt { flex: 1 0 100%; }
-footer .fill { flex: 1; }
 #maj[hidden] { display: none; }
 
 /* ---- Confirmation dans la page ---- */
@@ -267,8 +265,6 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
 <footer>
   <div class="txt muted"><span id="version">Version</span> &middot; <span>R&eacute;appliqu&eacute;s &agrave; chaque branchement</span></div>
   <button class="btn" data-variant="secondaire" type="button" id="maj" hidden><span id="maj-t">Mettre &agrave; jour</span></button>
-  <span class="fill"></span>
-  <button class="btn" data-variant="destructif" type="button" id="desinstaller"><span>D&eacute;sinstaller</span></button>
 </footer>
 <dialog id="dlg" aria-labelledby="dlg-texte">
   <p id="dlg-texte"></p>
@@ -452,9 +448,6 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     if (S && S.flux) confirmer("L'image de Facecam corrig\u00e9e sera coup\u00e9e quelques secondes.", "Mettre \u00e0 jour", () => post({ t: "maj" }));
     else post({ t: "maj" });
   });
-  $("desinstaller").addEventListener("click", () =>
-    confirmer("D\u00e9sinstaller DriverFacecam ? La cam\u00e9ra Facecam corrig\u00e9e et les r\u00e9glages seront supprim\u00e9s.",
-      "D\u00e9sinstaller", () => post({ t: "desinstaller" }), true));
 
   /* Sections repliables */
   for (const t of document.querySelectorAll(".sec-t")) {
@@ -468,13 +461,12 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   /* Confirmation dans la page */
   const dlg = $("dlg");
   let suite = null;
-  function confirmer(texte, oui, fn, destructif) {
+  function confirmer(texte, oui, fn) {
     $("dlg-texte").textContent = texte;
     $("dlg-oui-t").textContent = oui;
-    $("dlg-oui").dataset.variant = destructif ? "destructif" : "secondaire";
     suite = fn;
     dlg.showModal();
-    (destructif ? $("dlg-non") : $("dlg-oui")).focus();   /* action destructive : le focus n'est pas sur elle */
+    $("dlg-oui").focus();
   }
   $("dlg-non").addEventListener("click", () => { suite = null; dlg.close(); });
   $("dlg-oui").addEventListener("click", () => { const f = suite; suite = null; dlg.close(); if (f) f(); });

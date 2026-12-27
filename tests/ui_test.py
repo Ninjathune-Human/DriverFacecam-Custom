@@ -116,7 +116,7 @@ def run(browser, touch):
         page.wait_for_timeout(250)
         check(page.eval_on_selector("#teinte", "e => e.value") == "0", "tactile : double toucher remet la teinte a 0")
         check(last().get("t") == "image" and last().get("teinte") == 0, f"tactile : teinte 0 envoyee : {last()}")
-        check(visible("text=D\u00e9sinstaller"), "tactile : Desinstaller visible")
+        check(page.locator("#desinstaller").count() == 0, "tactile : pas de Desinstaller")
         for rg in ("#kelvin", "#teinte", "#luminosite", "#contraste", "#lissage"):
             hr = box(rg)["height"]
             check(hr >= 44, f"tactile : hauteur du curseur {rg} {hr}")
@@ -299,15 +299,14 @@ def run(browser, touch):
     page.click("[aria-controls=section-correction]")
     check(page.locator(".sec-t .chevron").count() == 2, "chevrons sur les deux sections")
 
-    # pied : version, mise a jour, desinstaller
+    # pied : version, mise a jour ; pas de desinstallation dans la page
     check(visible("text=R\u00e9appliqu\u00e9s \u00e0 chaque branchement") and not visible("text=Mettre \u00e0 jour"),
           "pied sans mise a jour")
     check(visible("text=1.0.12"), "version")
-    d = box("#desinstaller")
-    check(page.get_attribute("#desinstaller", "data-variant") == "destructif", "Desinstaller destructif")
+    check(page.locator("#desinstaller").count() == 0 and not visible("text=D\u00e9sinstaller"), "pas de Desinstaller")
     recv(etat(maj={"version": "1.0.13"}, flux=False))
     check(visible("text=Mettre \u00e0 jour (1.0.13)"), "bouton de mise a jour")
-    check(all(abs(box("#desinstaller")[k] - d[k]) < 0.5 for k in ("x", "y")), "Desinstaller ne bouge pas")
+    check(abs(box("#etalonner")["y"] - av["#etalonner"]["y"]) < 0.5, "la mise a jour ne deplace pas les commandes")
     page.click("#maj")
     check(last() == {"t": "maj"} and page.locator("dialog[open]").count() == 0, f"maj sans flux : {last()}")
     recv(etat(maj={"version": "1.0.13"}, flux=True))
@@ -318,16 +317,13 @@ def run(browser, touch):
     confirmer()
     check(last() == {"t": "maj"}, f"maj confirme : {last()}")
     recv(etat())
-    check(visible("text=D\u00e9sinstaller"), "Desinstaller toujours visible")
+    # confirmation annulee : rien n'est envoye
     n = len(sent())
-    page.click("#desinstaller")
-    check(page.locator("dialog[open]").count() == 1, "confirmation de la desinstallation")
-    check(page.evaluate("document.activeElement.id") == "dlg-non", "desinstallation : le focus est sur Annuler")
+    page.click("#etalonner")
+    check(page.locator("dialog[open]").count() == 1, "confirmation ouverte")
     page.click("dialog[open] #dlg-non")
-    check(len(sent()) == n and page.locator("dialog[open]").count() == 0, "desinstallation annulee")
-    page.click("#desinstaller")
-    confirmer()
-    check(last() == {"t": "desinstaller"}, f"desinstaller : {last()}")
+    check(len(sent()) == n and page.locator("dialog[open]").count() == 0, "confirmation annulee")
+    check("desinstaller" not in PAGE.read_text(encoding="utf-8"), "aucun message desinstaller dans la page")
 
     # clavier : fleche sur un curseur, Espace sur un interrupteur
     page.focus("#luminosite")
