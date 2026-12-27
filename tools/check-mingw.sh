@@ -2,6 +2,7 @@
 # check-mingw.sh - verifie que le code Windows compile sans avertissement (MinGW) et que tout se lie :
 # FacecamVCam.dll d'essai (meme liste de sources que build.cmd) et tests/test_win.exe (non lance : CI).
 # La reference reste MSVC en CI (build.cmd). L'exe complet se construit avec tools/build-mingw.sh.
+# ui.c et wv2mingw.c demandent l'en-tete WebView2.h du SDK : WV2_INCLUDE, ou packages/ comme en CI.
 set -e
 cd "$(dirname "$0")/.."
 CC=x86_64-w64-mingw32-gcc
@@ -10,12 +11,19 @@ OBJDUMP=x86_64-w64-mingw32-objdump
 DEFS="-I. -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00"
 CFLAGS="-std=c11 -O2 -Wall -Wextra -Werror $DEFS"
 CXXFLAGS="-std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra -Werror $DEFS"
+WV2_INCLUDE=${WV2_INCLUDE:-packages/Microsoft.Web.WebView2.1.0.3650.58/build/native/include}
+if [ ! -f "$WV2_INCLUDE/WebView2.h" ]; then
+    echo "WebView2.h absent de $WV2_INCLUDE (WV2_INCLUDE : dossier include du SDK WebView2)"
+    exit 1
+fi
+WV2="-isystem $WV2_INCLUDE -isystem tools/mingw"
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 # Modules Windows et colle C++ : compilation seule
-for f in journal.c donnees.c uvc.c tests/test_win.c instpur.c poignee.c mfsys.c facecam.c vcamreg.c install.c DriverFacecam.c; do
-    $CC $CFLAGS -c "$f" -o "$OUT/check.o"
+for f in journal.c donnees.c uvc.c tests/test_win.c instpur.c poignee.c mfsys.c facecam.c vcamreg.c install.c DriverFacecam.c \
+         uimsg.c lecteur.c ui.c wv2mingw.c; do
+    $CC $CFLAGS $WV2 -c "$f" -o "$OUT/check.o"
     echo "mingw OK : $f"
 done
 $CXX $CXXFLAGS -c vcam.cpp -o "$OUT/vcam.o"

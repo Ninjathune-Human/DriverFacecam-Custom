@@ -1,0 +1,79 @@
+/* uimsg.h - modele de la fenetre de reglage (sans Windows) : messages de la page (ui/index.html), operations
+   demandees au module (proposer, annuler, etalonner) et message « etat » envoye a la page.
+
+   La fenetre lit reglages.json a l'ouverture, puis etat.json et la presence de la Facecam toutes les 500 ms
+   (champs etat, etat_ok, facecam), et appelle um_tick. Chaque message de la page passe par um_appliquer, qui
+   rend l'action a faire : ecrire reglages.json, ou ecrire commande.json (apres avoir ouvert « Facecam corrigee »
+   si aucun flux n'est frais, pour que le module recoive des images).
+
+   Seules les operations demandees par cette fenetre sont affichees (etat.op.id == op_id) : une proposition
+   laissee par une fenetre precedente n'apparait pas. */
+#ifndef DFC_UIMSG_H
+#define DFC_UIMSG_H
+
+#include <stddef.h>
+#include "echange.h"
+#include "reglages.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define UM_DELAI_MS 12000           /* operation sans reponse : echec « La camera ne repond pas » */
+#define UM_LECTEUR_APRES_MS 1000    /* lecteur ferme 1 s apres la fin de l'operation */
+
+typedef struct {
+    reglages reg;
+    etat etat;
+    int etat_ok;            /* etat.json lu */
+    int facecam;            /* Facecam branchee */
+    int pixels;             /* nombre de points de pixels.txt, relu apres un etalonnage reussi */
+    int relance;            /* 1 si la tache « relance » existe */
+    char version[32];
+    char maj[32];           /* version disponible, vide sinon (tache 12) */
+    long long op_id;        /* derniere commande envoyee (0 : aucune) */
+    long long op_depuis;    /* heure de son envoi (ms Unix) */
+    int op_lecteur;         /* le lecteur a ete ouvert pour une operation et n'est pas encore ferme */
+    /* suivi de l'operation */
+    cmd_type op_type;       /* type de op_id */
+    int op_delai;           /* 1 : pas de reponse en UM_DELAI_MS (echec affiche tant que le module n'a pas fini) */
+    int op_close;           /* 1 : proposition gardee ou remplacee par un reglage, plus affichee */
+    int op_terminee;        /* 1 : le module a rendu la fin (fini ou echec) de op_id */
+    long long op_fin;       /* heure de fin de l'operation (0 : en cours, ou proposition en attente de Garder) */
+    long long derniere_id;  /* plus grand id connu (envoye ou lu dans etat.json) : les id croissent strictement */
+    int relire_pixels;      /* 1 : etalonnage reussi, pixels.txt a relire (remis a 0 par la fenetre) */
+    unsigned long long vu;  /* empreinte du dernier etat affiche (um_tick) */
+} um_modele;
+
+typedef enum { UA_RIEN, UA_REGLAGES, UA_COMMANDE, UA_MAJ } ua_type;
+
+/* lecteur a 1 : ouvrir « Facecam corrigee » avant d'ecrire la commande, car aucun flux n'est frais. */
+typedef struct { ua_type type; commande cmd; int lecteur; } um_action;
+
+/* Modele vide : reglages par defaut, relance 1, aucune operation. version peut etre NULL. */
+void um_init(um_modele *m, const char *version);
+
+/* Applique un message de la page. image (teinte comprise), ips (30 ou 60), reinitialiser (RG_DEF_*, ips
+   inchange), garder (proposition finie de cette fenetre, teinte gardee), masquage, lissage : UA_REGLAGES, la
+   section image etant gardee (image_gardee = 1) pour image, reinitialiser et garder. proposer, etalonner (sans
+   operation en cours) et annuler (proposition de cette fenetre en cours ou finie) : UA_COMMANDE avec un nouvel id
+   (heure en ms, ou plus grand id connu + 1). maj : UA_MAJ. Message inconnu, illisible ou sans effet : UA_RIEN.
+   Renvoie 0, ou -1 si m ou out vaut NULL. */
+int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, um_action *out);
+
+/* A appeler apres chaque lecture d'etat.json : fin des operations, echec « La camera ne repond pas » apres
+   UM_DELAI_MS sans reponse. Renvoie 1 si l'etat affiche (um_etat_json) a change depuis l'appel precedent. */
+int um_tick(um_modele *m, long long now_ms);
+
+/* 1 si le lecteur ouvert pour une operation doit etre ferme (UM_LECTEUR_APRES_MS apres sa fin) ; la fenetre
+   le ferme et remet op_lecteur a 0. */
+int um_lecteur_a_fermer(const um_modele *m, long long now_ms);
+
+/* Message « etat » de la page (JSON UTF-8 alloue, a liberer avec free), NULL si la memoire manque. */
+char *um_etat_json(const um_modele *m, long long now_ms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

@@ -4,7 +4,11 @@
 # en RCDATA 102, res/pixels-zoom100.txt en RCDATA 103, icone, version APP_VERSION, manifeste), puis l'exe
 # statique. Sorties dans build/ (ignore par git). Echec si l'exe atteint 1 048 576 octets ou si l'un des deux
 # binaires importe une DLL hors systeme.
+# WebView2 : en-tete WebView2.h du SDK (paquet NuGet Microsoft.Web.WebView2, build/native/include), cherche dans
+# WV2_INCLUDE ou, comme en CI, dans packages/ ; le chargeur statique n'existe pas pour MinGW, wv2mingw.c le
+# remplace (page ui/index.html en RCDATA 101).
 #   APP_VERSION=1.0.12 tools/build-mingw.sh      (0.0.0 par defaut)
+#   WV2_INCLUDE=/chemin/include tools/build-mingw.sh
 set -e
 cd "$(dirname "$0")/.."
 CC=x86_64-w64-mingw32-gcc
@@ -15,6 +19,13 @@ DEFS="-I. -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00"
 CFLAGS="-std=c11 -Wall -Wextra -Werror $DEFS"
 CXXFLAGS="-std=c++17 -fno-exceptions -fno-rtti -O2 -Wall -Wextra -Werror $DEFS"
 MAX=1048576
+WV2_INCLUDE=${WV2_INCLUDE:-packages/Microsoft.Web.WebView2.1.0.3650.58/build/native/include}
+if [ ! -f "$WV2_INCLUDE/WebView2.h" ]; then
+    echo "WebView2.h absent de $WV2_INCLUDE (WV2_INCLUDE : dossier include du SDK WebView2)"
+    exit 1
+fi
+# en-tetes WebView2 en -isystem : avertissements de l'en-tete genere ignores, pas ceux du projet
+WV2="-isystem $WV2_INCLUDE -isystem tools/mingw"
 
 APP_VERSION=${APP_VERSION:-0.0.0}
 case "$APP_VERSION" in
@@ -30,7 +41,7 @@ OUT=build
 OBJ=$OUT/obj
 RC=$OUT/rc
 rm -rf "$OBJ" "$RC"
-mkdir -p "$OBJ/dll" "$OBJ/exe" "$RC/res"
+mkdir -p "$OBJ/dll" "$OBJ/exe" "$RC/res" "$RC/ui"
 
 # 1. FacecamVCam.dll : meme liste de sources que DLL_C dans build.cmd et tools/check-mingw.sh
 DLL_C="donnees.c journal.c uvc.c pipeline.c teinte.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c instpur.c demarrage.c"
@@ -44,10 +55,12 @@ done
 $CXX -shared -o "$OUT/FacecamVCam.dll" $DLL_OBJS FacecamVCam.def -s -static -static-libgcc -static-libstdc++ \
     -lmfplat -lmf -lmfuuid -lole32 -loleaut32 -ladvapi32 -luuid
 
-# 2. Icone, puis ressources compilees dans build/rc, ou tous les fichiers cites par le .rc sont recopies
+# 2. Icone, puis ressources compilees dans build/rc, ou tous les fichiers cites par le .rc sont recopies (page
+#    comprise)
 python3 tools/icons.py "$RC/DriverFacecam.ico" >/dev/null
 cp DriverFacecam.rc app.manifest "$RC/"
 cp res/pixels-zoom100.txt "$RC/res/"
+cp ui/index.html "$RC/ui/"
 cp "$OUT/FacecamVCam.dll" "$RC/"
 cat > "$RC/version.h" <<EOF
 /* version.h genere par tools/build-mingw.sh */
@@ -57,11 +70,11 @@ EOF
 (cd "$RC" && $WINDRES -I. DriverFacecam.rc -O coff -o ../obj/exe/DriverFacecam.res.o)
 
 # 3. DriverFacecam.exe : runtime statique, optimise en taille (comme /O1 de MSVC)
-EXE_C="DriverFacecam.c install.c poignee.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c"
+EXE_C="DriverFacecam.c install.c poignee.c instpur.c vcamreg.c facecam.c mfsys.c donnees.c journal.c reglages.c echange.c json.c uimsg.c lecteur.c ui.c wv2mingw.c"
 EXE_OBJS="$OBJ/exe/DriverFacecam.res.o"
 for f in $EXE_C; do
     o="$OBJ/exe/$(basename "$f" .c).o"
-    $CC $CFLAGS -Os -DAPP_VERSION="\"$APP_VERSION\"" -c "$f" -o "$o"
+    $CC $CFLAGS $WV2 -Os -DAPP_VERSION="\"$APP_VERSION\"" -c "$f" -o "$o"
     EXE_OBJS="$EXE_OBJS $o"
 done
 $CC -mwindows -municode -static -static-libgcc -s -o "$OUT/DriverFacecam.exe" $EXE_OBJS \

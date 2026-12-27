@@ -884,6 +884,22 @@ static HRESULT lancer_tache(const wchar_t *nom)
     return hr;
 }
 
+int inst_relance_presente(void)
+{
+    ITaskService *svc;
+    ITaskFolder *racine;
+    IRegisteredTask *t = NULL;
+    BSTR b;
+    HRESULT hr = planificateur(&svc, &racine);
+    if (FAILED(hr)) return 1;
+    b = SysAllocString(INST_TACHE_RELANCE);
+    hr = b ? racine->lpVtbl->GetTask(racine, b, &t) : E_OUTOFMEMORY;
+    SysFreeString(b);
+    if (t) t->lpVtbl->Release(t);
+    fermer_planificateur(svc, racine);
+    return hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND) && hr != HRESULT_FROM_WIN32(ERROR_PATH_NOT_FOUND);
+}
+
 /* --- Installation ------------------------------------------------------------------------------------- */
 
 /* Compte de la tache de reactivation : DOMAINE\nom de l'utilisateur, ou le SID s'il n'a pas de nom lisible. */

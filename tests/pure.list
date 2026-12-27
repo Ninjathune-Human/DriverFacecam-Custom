@@ -10,3 +10,4 @@ test_teinte teinte.c
 test_pipeline pipeline.c teinte.c echange.c calib.c propose.c mask.c zoom.c denoise.c denoise_sse2.c denoise_avx2.c reglages.c json.c
 test_instpur instpur.c
 test_demarrage demarrage.c
+test_uimsg uimsg.c echange.c reglages.c json.c

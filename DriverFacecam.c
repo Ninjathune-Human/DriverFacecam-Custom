@@ -2,7 +2,8 @@
    fenetre de reglage, selon la ligne de commande.
      sans argument, hors de Program Files : installation (relance elevee avec /installer <SID>), puis
        /reactiver et la fenetre par l'exe installe ;
-     sans argument, depuis Program Files : la fenetre (tache 11 ; d'ici la, fin immediate) ;
+     sans argument, depuis Program Files : la fenetre de reglage (non elevee), qui echange avec le module par
+       les fichiers de donnees.h ;
      /installer [SID] : installation (processus eleve) ;
      /desinstaller : desinstallation (relance elevee au besoin) ;
      /reactiver, /relancer : la fonction, puis fin. */
@@ -17,10 +18,18 @@
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #endif
+#include <stdlib.h>
+#include <string.h>
 #include <wchar.h>
+#include "donnees.h"
+#include "facecam.h"
 #include "install.h"
 #include "instpur.h"
 #include "journal.h"
+#include "lecteur.h"
+#include "ui.h"
+#include "uimsg.h"
+#include "version.h"
 
 #define ORIGINE "appli"
 
@@ -70,9 +79,143 @@ static int installer_depuis_telechargement(void)
     return 0;
 }
 
-/* Fenetre de reglage : tache 11. */
-static int fenetre(void)
+/* ---------- fenetre de reglage ---------- */
+
+#define FENETRE_MUTEX L"Local\\DriverFacecam-fenetre"
+#define FENETRE_CLASSE L"DriverFacecamUI"           /* classe de ui.c */
+#define TICK_MS 500
+
+static um_modele g_m;
+static defect g_px[PX_MAX];
+
+static const char *nom_commande(cmd_type t)
 {
+    return t == CMD_PROPOSER ? "proposer" : t == CMD_ANNULER ? "annuler" : t == CMD_ETALONNER ? "étalonner" : "?";
+}
+
+static void poster_etat(void)
+{
+    char *j = um_etat_json(&g_m, df_unix_ms());
+    if (j) {
+        ui_post(j);
+        free(j);
+    }
+}
+
+static void lire_pixels(void)
+{
+    const int n = df_lire_pixels(g_px, PX_MAX);
+    g_m.pixels = n < 0 ? 0 : n;
+}
+
+/* Message de la page : reglages.json ou commande.json (lecteur ouvert d'abord si aucun flux n'est frais), puis
+   l'etat. */
+static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
+{
+    um_action a;
+    (void)fichiers;
+    (void)nfichiers;
+    if (!json || um_appliquer(&g_m, json, strlen(json), df_unix_ms(), &a) != 0) return;
+    switch (a.type) {
+    case UA_REGLAGES:
+        if (df_ecrire_reglages(&g_m.reg) != 0)
+            jr_ecrire(ORIGINE, "fenêtre : reglages.json impossible à écrire (erreur %lu)", (unsigned long)GetLastError());
+        break;
+    case UA_COMMANDE:
+        if (a.lecteur) lec_ouvrir();
+        if (df_ecrire_commande(&a.cmd) != 0)
+            jr_ecrire(ORIGINE, "fenêtre : commande %s impossible à écrire (erreur %lu)", nom_commande(a.cmd.type),
+                      (unsigned long)GetLastError());
+        else
+            jr_ecrire(ORIGINE, "fenêtre : commande %s (id %lld)%s", nom_commande(a.cmd.type), a.cmd.id,
+                      a.lecteur ? ", Facecam corrigée ouverte par la fenêtre" : "");
+        break;
+    case UA_MAJ:
+        jr_ecrire(ORIGINE, "fenêtre : mise à jour demandée, pas encore disponible");
+        break;
+    default:
+        break;
+    }
+    poster_etat();
+}
+
+/* Toutes les 500 ms : etat.json, presence de la Facecam, fin des operations, lecteur. */
+static void CALLBACK minuteur(HWND h, UINT msg, UINT_PTR id, DWORD t)
+{
+    const long long now = df_unix_ms();
+    int change;
+    (void)h;
+    (void)msg;
+    (void)id;
+    (void)t;
+    g_m.etat_ok = df_lire_etat(&g_m.etat) == 0;
+    g_m.facecam = fc_presente();
+    change = um_tick(&g_m, now);
+    if (g_m.relire_pixels) {
+        g_m.relire_pixels = 0;
+        lire_pixels();
+        change = 1;
+    }
+    if (change) poster_etat();
+    if (um_lecteur_a_fermer(&g_m, now)) {
+        lec_fermer();
+        g_m.op_lecteur = 0;
+    }
+}
+
+/* Fenetre de reglage, avec les droits de l'utilisateur. Un processus eleve n'ecrit jamais dans le dossier des
+   reglages, modifiable par les utilisateurs : il refuse d'ouvrir la fenetre. Une seule fenetre a la fois. */
+static int fenetre(HINSTANCE instance)
+{
+    HANDLE verrou;
+    HRESULT hc;
+    MSG msg;
+    UINT_PTR tick;
+    int i;
+    if (inst_eleve()) {
+        jr_ecrire(ORIGINE, "fenêtre refusée : processus administrateur");
+        inst_message(MB_ICONWARNING, L"La fen\u00eatre de r\u00e9glage ne s'ouvre pas en administrateur. "
+                                     L"Ouvre DriverFacecam depuis le menu D\u00e9marrer.");
+        return 1;
+    }
+    verrou = CreateMutexW(NULL, FALSE, FENETRE_MUTEX);
+    if (verrou && GetLastError() == ERROR_ALREADY_EXISTS) {
+        const HWND w = FindWindowW(FENETRE_CLASSE, NULL);
+        if (w) {
+            if (IsIconic(w)) ShowWindow(w, SW_RESTORE);
+            SetForegroundWindow(w);
+        }
+        CloseHandle(verrou);
+        return 0;
+    }
+    hc = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);     /* WebView2 : STA */
+    um_init(&g_m, APP_VERSION);
+    /* reglages.json present mais illisible (ecriture en cours) : quelques essais, pour ne jamais ecrire les
+       valeurs par defaut a la place des reglages gardes */
+    for (i = 0; i < 10 && df_lire_reglages(&g_m.reg) != 0; i++) Sleep(100);
+    if (i == 10) jr_ecrire(ORIGINE, "fenêtre : reglages.json illisible, valeurs par défaut");
+    lire_pixels();
+    g_m.relance = inst_relance_presente();
+    g_m.etat_ok = df_lire_etat(&g_m.etat) == 0;
+    g_m.facecam = fc_presente();
+    um_tick(&g_m, df_unix_ms());
+    jr_ecrire(ORIGINE, "fenêtre ouverte (version %s, Facecam %s)", APP_VERSION, g_m.facecam ? "branchée" : "absente");
+    if (ui_open(instance, sur_message) != 0) {
+        jr_ecrire(ORIGINE, "fenêtre impossible à ouvrir");
+        if (SUCCEEDED(hc)) CoUninitialize();
+        if (verrou) CloseHandle(verrou);
+        return 1;
+    }
+    tick = SetTimer(NULL, 0, TICK_MS, minuteur);
+    while (GetMessageW(&msg, NULL, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (tick) KillTimer(NULL, tick);
+    lec_fermer();
+    jr_ecrire(ORIGINE, "fenêtre fermée");
+    if (SUCCEEDED(hc)) CoUninitialize();
+    if (verrou) CloseHandle(verrou);
     return 0;
 }
 
@@ -97,7 +240,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE precedente, PWSTR ligne, int a
     ip_commande c;
     wchar_t **argv;
     int argc = 0, rc;
-    (void)instance;
     (void)precedente;
     (void)ligne;
     (void)affichage;
@@ -111,7 +253,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE precedente, PWSTR ligne, int a
     if (c.mode == IP_RELANCER) jr_choisir(JR_AUCUN);
     else jr_choisir(inst_eleve() ? JR_MODULE : JR_FENETRE);
     switch (c.mode) {
-    case IP_AUCUN: rc = inst_est_installe() ? fenetre() : installer_depuis_telechargement(); break;
+    case IP_AUCUN: rc = inst_est_installe() ? fenetre(instance) : installer_depuis_telechargement(); break;
     case IP_DESINSTALLER:
         rc = inst_eleve() ? avec_com(&c) : eleve(L"/desinstaller", L"D\u00e9sinstallation annul\u00e9e");
         break;

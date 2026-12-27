@@ -43,6 +43,11 @@ int inst_reactiver(void);
    0 si fait ou ignore, 1 sinon. */
 int inst_relancer(void);
 
+/* Fenetre (non elevee) : 1 si la tache « relance » existe. Elle appartient a SYSTEM et un utilisateur ne peut
+   pas la lire : un acces refuse compte comme present ; 0 seulement si le planificateur la dit absente (1 si le
+   planificateur est inaccessible). COM doit etre initialise par l'appelant. */
+int inst_relance_presente(void);
+
 /* 1 si Windows 11 2022 (build 22621) ou plus recent (verifie avant la demande des droits, puis par l'installeur). */
 int inst_windows_ok(void);
 
