@@ -1,4 +1,5 @@
-/* DriverFacecam.rc - ressources de DriverFacecam.exe : icone (1), page de la fenetre (101), module de la camera
+/* DriverFacecam.rc - ressources de DriverFacecam.exe : icone (1), icones de la zone de notification pour barre
+   sombre (2) et claire (3), avec le point d'une mise a jour (4 et 5), page de la fenetre (101), module de la camera
    virtuelle (102), liste initiale des pixels chauds (103), informations de version (APP_VERSION), manifeste.
    Chemins relatifs au dossier de compilation (build.cmd : la racine du depot ; tools/build-mingw.sh :
    build/rc, ou les fichiers sont recopies). */
@@ -6,6 +7,10 @@
 #include "version.h"
 
 1 ICON "DriverFacecam.ico"
+2 ICON "tray-dark.ico"
+3 ICON "tray-light.ico"
+4 ICON "tray-dark-update.ico"
+5 ICON "tray-light-update.ico"
 101 RCDATA "ui/index.html"
 102 RCDATA "FacecamVCam.dll"
 103 RCDATA "res/pixels-zoom100.txt"

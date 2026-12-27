@@ -1,7 +1,7 @@
 #!/bin/sh
 # build-mingw.sh - construit DriverFacecam.exe complet avec MinGW-w64 depuis Linux (la CI MSVC, build.cmd, reste
-# la reference) : FacecamVCam.dll (comme tools/check-mingw.sh), icone (tools/icons.py), ressources (windres : DLL
-# en RCDATA 102, res/pixels-zoom100.txt en RCDATA 103, icone, version APP_VERSION, manifeste), puis l'exe
+# la reference) : FacecamVCam.dll (comme tools/check-mingw.sh), icones (tools/icons.py), ressources (windres : DLL
+# en RCDATA 102, res/pixels-zoom100.txt en RCDATA 103, icones, version APP_VERSION, manifeste), puis l'exe
 # statique. Sorties dans build/ (ignore par git). Echec si l'exe atteint 1 048 576 octets ou si l'un des deux
 # binaires importe une DLL hors systeme.
 # WebView2 : en-tete WebView2.h du SDK (paquet NuGet Microsoft.Web.WebView2, build/native/include), cherche dans
@@ -55,9 +55,9 @@ done
 $CXX -shared -o "$OUT/FacecamVCam.dll" $DLL_OBJS FacecamVCam.def -s -static -static-libgcc -static-libstdc++ \
     -lmfplat -lmf -lmfuuid -lole32 -loleaut32 -ladvapi32 -luuid
 
-# 2. Icone, puis ressources compilees dans build/rc, ou tous les fichiers cites par le .rc sont recopies (page
+# 2. Icones, puis ressources compilees dans build/rc, ou tous les fichiers cites par le .rc sont recopies (page
 #    comprise)
-python3 tools/icons.py "$RC/DriverFacecam.ico" >/dev/null
+python3 tools/icons.py "$RC" >/dev/null
 cp DriverFacecam.rc app.manifest "$RC/"
 cp res/pixels-zoom100.txt "$RC/res/"
 cp ui/index.html "$RC/ui/"
