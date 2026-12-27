@@ -72,6 +72,11 @@ static int installer_depuis_telechargement(int maj)
             swprintf(m, 256, L"L'installation s'est arr\u00eat\u00e9e (code 0x%08lx).", (unsigned long)rc);
             inst_message(MB_ICONERROR, m);
         }
+        /* mise a jour : l'appli a pu etre fermee avant l'echec ; l'exe installe la relance, sans fenetre ni
+           annonce (si elle tourne encore, cette copie s'arrete) */
+        if (maj && GetFileAttributesW(INST_EXE) != INVALID_FILE_ATTRIBUTES
+            && inst_lancer(INST_EXE, L"--fond", 0, NULL) != 0)
+            jr_ecrire(ORIGINE, "installation : appli impossible à relancer (erreur %lu)", (unsigned long)GetLastError());
         return rc;
     }
     if (inst_lancer(INST_EXE, L"/reactiver", 60000, &code) != 0)
@@ -148,7 +153,7 @@ static void tray_remplir(NOTIFYICONDATAW *nid)
                                    IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
                                    LR_DEFAULTCOLOR);
     large(g_m.maj.version, v, 32);
-    if (v[0]) swprintf(nid->szTip, ARRAYSIZE(nid->szTip), L"DriverFacecam \u00b7 mise \u00e0 jour v%ls", v);
+    if (v[0]) swprintf(nid->szTip, ARRAYSIZE(nid->szTip), L"DriverFacecam, mise \u00e0 jour v%ls disponible", v);
     else swprintf(nid->szTip, ARRAYSIZE(nid->szTip), L"DriverFacecam");
 }
 
@@ -157,6 +162,10 @@ static void tray(DWORD operation)
     NOTIFYICONDATAW nid;
     tray_remplir(&nid);
     Shell_NotifyIconW(operation, &nid);
+    if (operation == NIM_ADD) {             /* NIN_SELECT, NIN_KEYSELECT, WM_CONTEXTMENU : souris et clavier */
+        nid.uVersion = NOTIFYICON_VERSION_4;
+        Shell_NotifyIconW(NIM_SETVERSION, &nid);
+    }
     if (nid.hIcon) DestroyIcon(nid.hIcon);
 }
 
@@ -384,12 +393,12 @@ static void maj_depuis_menu(void)
     lancer_maj();
 }
 
-static void menu(void)
+/* pt : ancre donnee par l'icone (souris ou clavier). */
+static void menu(POINT pt)
 {
     HMENU m = CreatePopupMenu();
     char u[96];
     wchar_t t[96];
-    POINT pt;
     UINT cmd;
     if (!m) return;
     if (g_m.maj.version[0]) {
@@ -403,7 +412,6 @@ static void menu(void)
     AppendMenuW(m, MF_STRING | (demarrage_actif() ? MF_CHECKED : MF_UNCHECKED), IDM_DEMARRAGE,
                 L"Lancer au d\u00e9marrage de Windows");
     AppendMenuW(m, MF_STRING, IDM_QUITTER, L"Quitter");
-    GetCursorPos(&pt);
     SetForegroundWindow(g_appli);
     cmd = (UINT)TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, g_appli, NULL);
     PostMessageW(g_appli, WM_NULL, 0, 0);
@@ -423,8 +431,14 @@ static LRESULT CALLBACK appli_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
     }
     switch (msg) {
     case WM_TRAY:
-        if (lp == WM_LBUTTONUP) ouvrir_fenetre();
-        else if (lp == WM_RBUTTONUP) menu();
+        /* NOTIFYICON_VERSION_4 : clic ou Entree/Espace, clic droit ou touche Menu ; wParam : ancre a l'ecran */
+        if (LOWORD(lp) == NIN_SELECT || LOWORD(lp) == NIN_KEYSELECT) ouvrir_fenetre();
+        else if (LOWORD(lp) == WM_CONTEXTMENU) {
+            POINT pt;
+            pt.x = (short)LOWORD(wp);
+            pt.y = (short)HIWORD(wp);
+            menu(pt);
+        }
         return 0;
     case WM_APP_OUVRIR:
         ouvrir_fenetre();
@@ -497,6 +511,7 @@ static int appli(HINSTANCE instance, const ip_commande *c)
     int i, deja;
     if (inst_eleve()) {
         jr_ecrire(ORIGINE, "appli refusée : processus administrateur");
+        if (c->fond) return 1;              /* lancement automatique : sans message */
         inst_message(MB_ICONWARNING, L"La fen\u00eatre de r\u00e9glage ne s'ouvre pas en administrateur. "
                                      L"Ouvre DriverFacecam depuis le menu D\u00e9marrer.");
         return 1;
@@ -510,7 +525,9 @@ static int appli(HINSTANCE instance, const ip_commande *c)
         Sleep(250);
     }
     if (deja) {
-        const HWND w = FindWindowW(INST_CLASSE_APPLI, NULL);
+        HWND w = NULL;
+        for (i = 0; !c->fond && i < 20 && (w = FindWindowW(INST_CLASSE_APPLI, NULL)) == NULL; i++)
+            Sleep(100);                     /* l'autre copie demarre : sa fenetre cachee arrive */
         if (w && !c->fond) {
             DWORD pid = 0;
             GetWindowThreadProcessId(w, &pid);

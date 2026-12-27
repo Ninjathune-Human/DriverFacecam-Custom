@@ -306,6 +306,7 @@ def run(browser, touch):
     check(visible("text=R\u00e9appliqu\u00e9s \u00e0 chaque branchement") and not visible("text=Mettre \u00e0 jour"),
           "pied sans mise a jour")
     check(visible("text=1.0.12"), "version")
+    check("\u00b7" not in page.inner_text("footer"), "pied sans point median")
     check(page.locator("#desinstaller").count() == 0 and not visible("text=D\u00e9sinstaller"), "pas de Desinstaller")
     check(visible("text=Rechercher une mise \u00e0 jour"), "bouton de recherche")
     rech = box("#rechercher")

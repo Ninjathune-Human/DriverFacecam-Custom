@@ -160,7 +160,7 @@ footer {
   flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; padding: 10px 20px;
   background: var(--surface); border-top: 1px solid var(--line);
 }
-footer .txt { flex: 1 0 100%; }
+footer .txt { flex: 1 0 100%; display: flex; justify-content: space-between; gap: 8px; }
 footer .ligne { flex: 1 0 100%; display: flex; align-items: center; gap: 8px; }
 footer .ligne .btn { flex: none; }
 #maj { flex: 1 0 100%; font-variant-numeric: tabular-nums; }   /* pleine largeur : le libelle change, pas la taille */
@@ -267,7 +267,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
 </main>
 <footer>
   <button class="btn" data-variant="secondaire" type="button" id="maj" hidden><span id="maj-t">Mettre &agrave; jour</span></button>
-  <div class="txt muted"><span id="version">Version</span> &middot; <span>R&eacute;appliqu&eacute;s &agrave; chaque branchement</span></div>
+  <div class="txt muted"><span id="version">Version</span><span>R&eacute;glages r&eacute;appliqu&eacute;s &agrave; chaque branchement</span></div>
   <div class="ligne">
     <button class="btn" data-variant="secondaire" type="button" id="rechercher"><span>Rechercher une mise &agrave; jour</span></button>
     <p class="msg inline" id="recherche-r" role="status" aria-live="polite"></p>
