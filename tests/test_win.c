@@ -131,7 +131,7 @@ static void supprime_dossier(void)
 static int memes_reglages(const reglages *a, const reglages *b)
 {
     return a->image_gardee == b->image_gardee && a->lissage == b->lissage && a->masquage == b->masquage
-        && (!a->image_gardee || memcmp(&a->image, &b->image, sizeof a->image) == 0);
+        && a->ips == b->ips && (!a->image_gardee || memcmp(&a->image, &b->image, sizeof a->image) == 0);
 }
 
 static void test_reglages(void)
@@ -153,6 +153,7 @@ static void test_reglages(void)
     rg_defauts(&r1);
     r1.image_gardee = 1;
     r1.image.auto_bb = 0; r1.image.kelvin = 5600; r1.image.luminosite = 140; r1.image.contraste = 4;
+    r1.image.teinte = -25; r1.ips = 30;
     r1.lissage = 35;
     r1.masquage = 0;
     memset(&r2, 0x55, sizeof r2);

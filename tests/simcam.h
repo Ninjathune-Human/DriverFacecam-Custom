@@ -106,6 +106,7 @@ static inline image_vals sim_vals(const simcam *s)
     r.kelvin = s->v[CTL_KELVIN];
     r.luminosite = s->v[CTL_LUMINOSITE];
     r.contraste = s->v[CTL_CONTRASTE];
+    r.teinte = 0;                   /* pas une commande de la camera */
     return r;
 }
 

@@ -7,6 +7,7 @@
 #include "denoise.h"
 #include "mask.h"
 #include "propose.h"
+#include "teinte.h"
 #include "zoom.h"
 
 #define ESSAIS_ZOOM 3
@@ -148,14 +149,22 @@ static void camera_connue(pipeline *p, const image_vals *v)
 {
     int i;
     p->camera = *v;
+    p->camera.teinte = 0;                   /* pas une commande de la camera */
     for (i = 0; i < NB_CTL_IMAGE; i++) p->connu[i] = 1;
+}
+
+/* 1 si les commandes de la camera different (la teinte n'en est pas une). */
+static int camera_differe(const image_vals *a, const image_vals *b)
+{
+    return a->auto_bb != b->auto_bb || a->kelvin != b->kelvin || a->luminosite != b->luminosite
+        || a->contraste != b->contraste;
 }
 
 void pl_reglages(pipeline *p, const reglages *r, const cam_ops *cam)
 {
     int change;
     if (!p || !r) return;
-    change = r->image_gardee && (!p->rg.image_gardee || memcmp(&p->rg.image, &r->image, sizeof r->image) != 0);
+    change = r->image_gardee && (!p->rg.image_gardee || camera_differe(&p->rg.image, &r->image));
     p->rg = *r;
     if (cam && p->flux && !p->premiere && change) {
         if (p->prop_actif) p->rg_apres_prop = 1;        /* la proposition regle la camera : on attend sa fin */
@@ -386,6 +395,12 @@ int pl_image(pipeline *p, const frame *f, const cam_ops *cam, uint64_t now_ms)
     if (p->prop_actif) {
         op_etat e = prop_frame(&p->prop, f, now_ms, cam);
         if (e != OP_EN_COURS) { fin_proposition(p, cam); change = 1; }
+    }
+    {
+        /* teinte en dernier : apres le lissage (son historique ne la recoit pas) et apres la mesure de la
+           proposition, qui juge les reglages de la camera sur l'image de la camera */
+        frame g = *f;
+        te_appliquer(&g, p->rg.image.teinte);
     }
     return change;
 }

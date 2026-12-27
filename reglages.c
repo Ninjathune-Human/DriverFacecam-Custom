@@ -29,6 +29,8 @@ void rg_defauts(reglages *r)
     r->image.kelvin = RG_DEF_KELVIN;
     r->image.luminosite = RG_DEF_LUM;
     r->image.contraste = RG_DEF_CON;
+    r->image.teinte = RG_DEF_TEINTE;
+    r->ips = RG_IPS_DEFAUT;
     r->lissage = RG_LISSAGE_DEFAUT;
     r->masquage = 1;
 }
@@ -42,6 +44,8 @@ int rg_parse(const char *json, size_t len, reglages *r)
 
     double d;
     if (champ_num(racine, "lissage", &d)) r->lissage = borne(d, 0, 100);
+    /* 30 ou 60 exactement ; toute autre valeur : 60 */
+    if (champ_num(racine, "ips", &d) && d == 30.0) r->ips = 30;
     const jval *m = json_get(racine, "masquage");
     if (m && json_type(m) == J_BOOL) r->masquage = json_bool(m, 1) ? 1 : 0;
 
@@ -62,6 +66,12 @@ int rg_parse(const char *json, size_t len, reglages *r)
             r->image.auto_bb = json_bool(a, 0) ? 1 : 0;
             r->image.luminosite = borne(l, 0, RG_LUM_MAX);
             r->image.contraste = borne(c, 0, RG_CON_MAX);
+            /* teinte facultative (ancien fichier : 0) */
+            if (champ_num(im, "teinte", &d)) {
+                if (d < -1e9) d = -1e9;
+                if (d > 1e9) d = 1e9;
+                r->image.teinte = borne(d, -RG_TEINTE_MAX, RG_TEINTE_MAX);
+            }
             r->image_gardee = 1;
         }
     }
@@ -75,6 +85,7 @@ char *rg_format(const reglages *r)
     jb_init(&b);
     jb_obj_begin(&b);
     jb_key(&b, "version"); jb_int(&b, 1);
+    jb_key(&b, "ips"); jb_int(&b, r->ips == 30 ? 30 : 60);
     jb_key(&b, "lissage"); jb_int(&b, r->lissage);
     jb_key(&b, "masquage"); jb_bool(&b, r->masquage);
     if (r->image_gardee) {
@@ -82,12 +93,32 @@ char *rg_format(const reglages *r)
         jb_obj_begin(&b);
         jb_key(&b, "auto"); jb_bool(&b, r->image.auto_bb);
         jb_key(&b, "kelvin"); jb_int(&b, r->image.kelvin);
+        jb_key(&b, "teinte"); jb_int(&b, r->image.teinte);
         jb_key(&b, "luminosite"); jb_int(&b, r->image.luminosite);
         jb_key(&b, "contraste"); jb_int(&b, r->image.contraste);
         jb_obj_end(&b);
     }
     jb_obj_end(&b);
     return jb_take(&b);
+}
+
+int rg_types_cadence(const type_cadence *t, int n, int ips, int *garde, int *repli)
+{
+    int i, k = 0;
+    unsigned long long cible = ips == 30 ? 30 : 60;
+    if (repli) *repli = 0;
+    if (!t || !garde || n <= 0) return 0;
+    /* |num / den - cible| <= 0,5  <=>  (2 cible - 1) den <= 2 num <= (2 cible + 1) den, en entiers 64 bits */
+    for (i = 0; i < n; i++) {
+        unsigned long long num2 = 2ULL * t[i].num, den = t[i].den;
+        if (t[i].non_compresse && den && num2 >= (2 * cible - 1) * den && num2 <= (2 * cible + 1) * den)
+            garde[k++] = i;
+    }
+    if (k) return k;
+    for (i = 0; i < n; i++)
+        if (t[i].non_compresse) garde[k++] = i;
+    if (k && repli) *repli = 1;
+    return k;
 }
 
 /* Lit un entier decimal (signe accepte) en p, sans depasser end. 0 si absent ou trop long. */

@@ -18,7 +18,7 @@ static int contraste_en_butee(const image_vals *v) { return v->contraste <= 0 ||
 static image_vals vals(int a, int k, int l, int c)
 {
     image_vals v;
-    v.auto_bb = a; v.kelvin = k; v.luminosite = l; v.contraste = c;
+    v.auto_bb = a; v.kelvin = k; v.luminosite = l; v.contraste = c; v.teinte = 0;
     return v;
 }
 
@@ -191,6 +191,11 @@ static void test_step(void)
         CHECK(next.kelvin % 100 == 0 && next.kelvin >= RG_KELVIN_MIN && next.kelvin <= RG_KELVIN_MAX);
         CHECK(i > 2 ? next.kelvin < 5600 : i < -2 ? next.kelvin > 5600 : next.kelvin == 5600);
     }
+    /* la teinte n'est pas une commande de la camera : la proposition la laisse telle quelle */
+    cur = vals(0, 5600, 132, 6); cur.teinte = -40;
+    s = parfaites; s.chaud = 10; s.y_centre = 60;
+    CHECK(prop_step(&s, &cur, &next) == 0 && next.teinte == -40 && next.kelvin < 5600);
+    CHECK(prop_step(&parfaites, &cur, &next) == 1 && next.teinte == -40);
     /* modele de simcam au gain 1 : 3200 K regle sous 5000 K -> Cr - Cb = 0,12 x (200 - 312,5) = -13,5 */
     cur = vals(0, 3200, 128, 3);
     s = parfaites; s.chaud = -13.5;

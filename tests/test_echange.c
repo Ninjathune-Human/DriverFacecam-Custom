@@ -7,7 +7,7 @@
 static image_vals vals(int a, int k, int l, int c)
 {
     image_vals v;
-    v.auto_bb = a; v.kelvin = k; v.luminosite = l; v.contraste = c;
+    v.auto_bb = a; v.kelvin = k; v.luminosite = l; v.contraste = c; v.teinte = 0;
     return v;
 }
 

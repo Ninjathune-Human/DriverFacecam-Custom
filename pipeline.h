@@ -1,4 +1,4 @@
-/* pipeline.h - chaine d'images de la camera virtuelle : etalonnage, masquage, lissage, proposition
+/* pipeline.h - chaine d'images de la camera virtuelle : etalonnage, masquage, lissage, proposition, teinte
    (sans Windows). Appelee a chaque image par le service camera de Windows.
 
    Fils : le pipeline n'est pas thread-safe. L'appelant serialise tous les appels pl_* avec un seul verrou. */
@@ -41,7 +41,8 @@ void pl_commande(pipeline *p, const commande *c, const cam_ops *cam, uint64_t no
 /* Traite une image, en place. A la premiere : lit le zoom (jusqu'a 3 essais sur les images suivantes, puis
    dernier zoom connu, 1 au depart), lit les valeurs de la camera (chaque lecture reessayee une fois) et
    applique l'image gardee. Ensuite, dans cet ordre : etape d'etalonnage sur l'image brute, masquage (liste
-   transformee par le zoom, sauf si masquage vaut 0 ou PF_AUTRE), lissage, etape de proposition.
+   transformee par le zoom, sauf si masquage vaut 0 ou PF_AUTRE), lissage, etape de proposition, teinte (celle
+   des reglages, meme non gardes : 0 alors ; ce n'est pas une commande de la camera).
    Renvoie 1 si l'etat de l'operation a change. */
 int pl_image(pipeline *p, const frame *f, const cam_ops *cam, uint64_t now_ms);
 

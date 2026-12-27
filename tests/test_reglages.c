@@ -65,7 +65,7 @@ static void test_reglages(void)
     char *s = rg_format(&r);
     CHECK(s != NULL);
     if (s) {
-        CHECK_STR(s, "{\"version\":1,\"lissage\":30,\"masquage\":false,\"image\":{\"auto\":false,\"kelvin\":5600,\"luminosite\":128,\"contraste\":5}}");
+        CHECK_STR(s, "{\"version\":1,\"ips\":60,\"lissage\":30,\"masquage\":false,\"image\":{\"auto\":false,\"kelvin\":5600,\"teinte\":0,\"luminosite\":128,\"contraste\":5}}");
         CHECK(rg_parse(s, strlen(s), &r2) == 0 && memcmp(&r, &r2, sizeof r) == 0);
         free(s);
     }
@@ -74,7 +74,7 @@ static void test_reglages(void)
     s = rg_format(&r);
     CHECK(s != NULL);
     if (s) {
-        CHECK_STR(s, "{\"version\":1,\"lissage\":60,\"masquage\":true}");
+        CHECK_STR(s, "{\"version\":1,\"ips\":60,\"lissage\":60,\"masquage\":true}");
         CHECK(rg_parse(s, strlen(s), &r2) == 0 && memcmp(&r, &r2, sizeof r) == 0);
         free(s);
     }
@@ -112,9 +112,98 @@ static void test_pixels(void)
     }
 }
 
+/* Images/s et teinte (ajouts du 27/12). */
+static void test_ips_teinte(void)
+{
+    reglages r, r2;
+    rg_defauts(&r);
+    CHECK(r.ips == RG_IPS_DEFAUT && RG_IPS_DEFAUT == 60 && r.image.teinte == RG_DEF_TEINTE && RG_DEF_TEINTE == 0);
+
+    /* ancien reglages.json, sans ips ni teinte */
+    CHECK(rg_parse(J("{\"version\":1,\"lissage\":30,\"masquage\":true,\"image\":{\"auto\":false,\"kelvin\":5600,\"luminosite\":128,\"contraste\":5}}"), &r) == 0);
+    CHECK(r.ips == 60 && r.image_gardee && r.image.teinte == 0 && r.image.kelvin == 5600 && r.lissage == 30);
+
+    CHECK(rg_parse(J("{\"ips\":30}"), &r) == 0 && r.ips == 30);
+    CHECK(rg_parse(J("{\"ips\":60}"), &r) == 0 && r.ips == 60);
+    CHECK(rg_parse(J("{\"ips\":45}"), &r) == 0 && r.ips == 60);
+    CHECK(rg_parse(J("{\"ips\":0}"), &r) == 0 && r.ips == 60);
+    CHECK(rg_parse(J("{\"ips\":\"30\"}"), &r) == 0 && r.ips == 60);
+    CHECK(rg_parse(J("{\"ips\":30.4}"), &r) == 0 && r.ips == 60);
+    CHECK(rg_parse(J("{\"ips\":"), &r) == -1 && r.ips == 60);
+
+    CHECK(rg_parse(J("{\"image\":{\"auto\":true,\"kelvin\":3200,\"teinte\":150,\"luminosite\":128,\"contraste\":3}}"), &r) == 0
+          && r.image_gardee && r.image.teinte == 100);
+    CHECK(rg_parse(J("{\"image\":{\"auto\":true,\"kelvin\":3200,\"teinte\":-150,\"luminosite\":128,\"contraste\":3}}"), &r) == 0
+          && r.image.teinte == -100);
+    CHECK(rg_parse(J("{\"image\":{\"auto\":true,\"kelvin\":3200,\"teinte\":-42,\"luminosite\":128,\"contraste\":3}}"), &r) == 0
+          && r.image.teinte == -42);
+    CHECK(rg_parse(J("{\"image\":{\"auto\":true,\"kelvin\":3200,\"teinte\":\"x\",\"luminosite\":128,\"contraste\":3}}"), &r) == 0
+          && r.image_gardee && r.image.teinte == 0);
+
+    /* aller-retour */
+    CHECK(rg_parse(J("{\"ips\":30,\"lissage\":20,\"masquage\":false,\"image\":{\"auto\":false,\"kelvin\":4500,\"teinte\":-35,\"luminosite\":140,\"contraste\":4}}"), &r) == 0);
+    {
+        char *s = rg_format(&r);
+        CHECK(s != NULL);
+        if (s) {
+            CHECK_STR(s, "{\"version\":1,\"ips\":30,\"lissage\":20,\"masquage\":false,\"image\":{\"auto\":false,\"kelvin\":4500,\"teinte\":-35,\"luminosite\":140,\"contraste\":4}}");
+            CHECK(rg_parse(s, strlen(s), &r2) == 0 && memcmp(&r, &r2, sizeof r) == 0);
+            free(s);
+        }
+    }
+}
+
+static type_cadence tc(int nc, unsigned num, unsigned den)
+{
+    type_cadence t;
+    t.non_compresse = nc; t.num = num; t.den = den;
+    return t;
+}
+
+/* Choix des types annonces selon la cadence. */
+static void test_cadence(void)
+{
+    int g[8], repli = -1, n;
+    type_cadence t[8];
+    t[0] = tc(1, 60, 1);
+    t[1] = tc(1, 30, 1);
+    t[2] = tc(0, 60, 1);                    /* MJPG */
+    t[3] = tc(1, 30000, 1001);              /* 29,97 */
+    t[4] = tc(1, 60000, 1001);              /* 59,94 */
+    t[5] = tc(1, 24, 1);
+    t[6] = tc(1, 60, 0);                    /* cadence inconnue */
+    t[7] = tc(1, 121, 2);                   /* 60,5 : a 0,5 pres */
+
+    n = rg_types_cadence(t, 8, 60, g, &repli);
+    CHECK(n == 3 && g[0] == 0 && g[1] == 4 && g[2] == 7 && repli == 0);
+    n = rg_types_cadence(t, 8, 30, g, &repli);
+    CHECK(n == 2 && g[0] == 1 && g[1] == 3 && repli == 0);
+    n = rg_types_cadence(t, 8, 45, g, &repli);               /* autre valeur : 60 */
+    CHECK(n == 3 && g[0] == 0 && repli == 0);
+
+    /* aucun type a cette cadence : tous les non compresses, repli signale */
+    t[0] = tc(1, 24, 1); t[1] = tc(0, 30, 1); t[2] = tc(1, 15, 1);
+    n = rg_types_cadence(t, 3, 30, g, &repli);
+    CHECK(n == 2 && g[0] == 0 && g[1] == 2 && repli == 1);
+
+    /* aucun non compresse : rien */
+    t[0] = tc(0, 30, 1);
+    n = rg_types_cadence(t, 1, 30, g, &repli);
+    CHECK(n == 0);
+    CHECK(rg_types_cadence(t, 0, 30, g, &repli) == 0);
+    CHECK(rg_types_cadence(NULL, 3, 30, g, &repli) == 0);
+
+    /* cadences extremes sans debordement */
+    t[0] = tc(1, 4294967295u, 1); t[1] = tc(1, 4294967295u, 4294967295u); t[2] = tc(1, 1, 4294967295u);
+    n = rg_types_cadence(t, 3, 60, g, &repli);
+    CHECK(n == 3 && repli == 1);
+}
+
 int main(void)
 {
     test_reglages();
     test_pixels();
+    test_ips_teinte();
+    test_cadence();
     FIN("test_reglages");
 }

@@ -286,9 +286,10 @@ static const char* NomEtatOp(op_etat e) {
 }
 
 static bool MemesReglages(const reglages& a, const reglages& b) {
-    return a.image_gardee == b.image_gardee && a.lissage == b.lissage && a.masquage == b.masquage
+    return a.image_gardee == b.image_gardee && a.lissage == b.lissage && a.masquage == b.masquage && a.ips == b.ips
         && (!a.image_gardee || (a.image.auto_bb == b.image.auto_bb && a.image.kelvin == b.image.kelvin
-                                && a.image.luminosite == b.image.luminosite && a.image.contraste == b.image.contraste));
+                                && a.image.luminosite == b.image.luminosite && a.image.contraste == b.image.contraste
+                                && a.image.teinte == b.image.teinte));
 }
 
 // ---------------------------------------------------------------------------
@@ -645,12 +646,13 @@ private:
         }
         if (note_r) {
             if (r.image_gardee)
-                jr_ecrire("module", "réglages rechargés : lissage %d, masquage %s, image gardée (balance %s, %d K, "
-                          "luminosité %d, contraste %d)", r.lissage, r.masquage ? "actif" : "coupé",
-                          r.image.auto_bb ? "auto" : "manuelle", r.image.kelvin, r.image.luminosite, r.image.contraste);
+                jr_ecrire("module", "réglages rechargés : lissage %d, masquage %s, %d i/s, image gardée (balance %s, "
+                          "%d K, teinte %d, luminosité %d, contraste %d)", r.lissage, r.masquage ? "actif" : "coupé",
+                          r.ips, r.image.auto_bb ? "auto" : "manuelle", r.image.kelvin, r.image.teinte,
+                          r.image.luminosite, r.image.contraste);
             else
-                jr_ecrire("module", "réglages rechargés : lissage %d, masquage %s, image non gardée", r.lissage,
-                          r.masquage ? "actif" : "coupé");
+                jr_ecrire("module", "réglages rechargés : lissage %d, masquage %s, %d i/s, image non gardée", r.lissage,
+                          r.masquage ? "actif" : "coupé", r.ips);
         }
         if (note_echec_r) jr_ecrire("module", "reglages.json présent mais illisible : nouvel essai toutes les 100 ms");
         if (note_echec_p) jr_ecrire("module", "pixels.txt présent mais illisible : nouvel essai toutes les 100 ms");
@@ -1019,7 +1021,14 @@ public:
         if (SUCCEEDED(hr)) hr = MFAllocateSerialWorkQueue(MFASYNC_CALLBACK_QUEUE_MULTITHREADED, &m_wq);
         IMFPresentationDescriptor* pd = nullptr;
         if (SUCCEEDED(hr)) hr = m_dev->CreatePresentationDescriptor(&pd);
-        if (SUCCEEDED(hr)) BuildFilteredPD(pd);             // m_pd, ou rien : descripteur interne comme avant
+        if (SUCCEEDED(hr)) {
+            // images/s lues a la creation de la source : le changement vaut a la prochaine ouverture de la camera.
+            // reglages.json absent, illisible ou invalide : 60 (valeur par defaut).
+            reglages r;
+            rg_defauts(&r);
+            if (df_lire_reglages(&r) != 0) rg_defauts(&r);
+            BuildFilteredPD(pd, r.ips);                     // m_pd, ou rien : descripteur interne comme avant
+        }
         IMFPresentationDescriptor* adv = m_pd ? m_pd : pd;  // descripteur annonce aux applications
         DWORD count = 0;
         if (SUCCEEDED(hr)) hr = adv->GetStreamDescriptorCount(&count);
@@ -1251,20 +1260,27 @@ public:
     }
 
 private:
-    // Descripteur neuf pour un flux interne : meme identifiant, memes attributs, formats non compresses
-    // seulement (ordre et attributs des types gardes). Aucun format non compresse : tous, au journal.
-    static HRESULT FilterStream(IMFStreamDescriptor* isd, IMFStreamDescriptor** out) {
+    // Descripteur neuf pour un flux interne : meme identifiant, memes attributs, formats non compresses a la
+    // cadence ips seulement (ordre et attributs des types gardes, choix par rg_types_cadence). Aucun a cette
+    // cadence : tous les non compresses, au journal. Aucun format non compresse : tous, au journal.
+    static HRESULT FilterStream(IMFStreamDescriptor* isd, IMFStreamDescriptor** out, int ips) {
         DWORD id = 0, total = 0, nall = 0, nkeep = 0;
+        int repli = 0;
         IMFMediaTypeHandler* ih = nullptr;
         IMFMediaType** all = nullptr;
         IMFMediaType** keep = nullptr;
+        type_cadence* tc = nullptr;
+        int* garde = nullptr;
         HRESULT hr = isd->GetStreamIdentifier(&id);
         if (SUCCEEDED(hr)) hr = isd->GetMediaTypeHandler(&ih);
         if (SUCCEEDED(hr)) hr = ih->GetMediaTypeCount(&total);
+        if (SUCCEEDED(hr) && total > 0x10000) hr = E_UNEXPECTED;          // garde-fou : indices en int
         if (SUCCEEDED(hr) && total) {
             all = static_cast<IMFMediaType**>(calloc(total, sizeof(IMFMediaType*)));
             keep = static_cast<IMFMediaType**>(calloc(total, sizeof(IMFMediaType*)));
-            if (!all || !keep) hr = E_OUTOFMEMORY;
+            tc = static_cast<type_cadence*>(calloc(total, sizeof(type_cadence)));
+            garde = static_cast<int*>(calloc(total, sizeof(int)));
+            if (!all || !keep || !tc || !garde) hr = E_OUTOFMEMORY;
         }
         for (DWORD k = 0; SUCCEEDED(hr) && k < total; ++k) {
             IMFMediaType* t = nullptr; IMFMediaType* c = nullptr;
@@ -1274,9 +1290,18 @@ private:
             if (SUCCEEDED(hr)) { all[nall++] = c; c = nullptr; }
             SafeRelease(c); SafeRelease(t);
         }
-        for (DWORD k = 0; k < nall; ++k) {
-            GUID sub = GUID_NULL; all[k]->GetGUID(MF_MT_SUBTYPE, &sub);
-            if (Uncompressed(sub)) keep[nkeep++] = all[k];
+        for (DWORD k = 0; SUCCEEDED(hr) && k < nall; ++k) {
+            GUID sub = GUID_NULL; UINT32 fn = 0, fd = 0;
+            all[k]->GetGUID(MF_MT_SUBTYPE, &sub);
+            if (FAILED(MFGetAttributeRatio(all[k], MF_MT_FRAME_RATE, &fn, &fd))) { fn = 0; fd = 0; }
+            tc[k].non_compresse = Uncompressed(sub) ? 1 : 0;
+            tc[k].num = fn;
+            tc[k].den = fd;
+        }
+        if (SUCCEEDED(hr) && nall) {
+            const int ng = rg_types_cadence(tc, (int)nall, ips, garde, &repli);
+            for (int k = 0; k < ng; ++k)
+                if (garde[k] >= 0 && (DWORD)garde[k] < nall) keep[nkeep++] = all[garde[k]];
         }
         const bool unfiltered = nkeep == 0;
         IMFMediaType** use = unfiltered ? all : keep;
@@ -1294,19 +1319,21 @@ private:
             }
             hr = oh->SetCurrentMediaType(pick);
         }
-        jr_ecrire("module", "[flux %lu] formats : %lu avant filtrage, %lu après%s (hr=0x%08lx)", (unsigned long)id,
-                  (unsigned long)total, (unsigned long)nuse,
-                  unfiltered ? ", aucun format non compressé : flux laissé sans filtre" : "", (unsigned long)hr);
+        jr_ecrire("module", "[flux %lu] formats : %lu avant filtrage, %lu après, %d i/s%s (hr=0x%08lx)", (unsigned long)id,
+                  (unsigned long)total, (unsigned long)nuse, ips,
+                  unfiltered ? ", aucun format non compressé : flux laissé sans filtre"
+                  : repli ? ", aucun format à cette cadence : tous les formats non compressés gardés" : "",
+                  (unsigned long)hr);
         for (DWORD k = 0; k < nall; ++k) all[k]->Release();
-        free(all); free(keep);
+        free(all); free(keep); free(tc); free(garde);
         SafeRelease(oh); SafeRelease(ih);
         if (SUCCEEDED(hr)) *out = osd; else SafeRelease(osd);
         return hr;
     }
 
-    // Descripteur annonce aux applications : un descripteur filtre par flux interne, meme selection.
-    // Erreur : m_pd reste vide et le descripteur interne est annonce comme avant.
-    void BuildFilteredPD(IMFPresentationDescriptor* inner) {
+    // Descripteur annonce aux applications : un descripteur filtre par flux interne, meme selection, formats a
+    // la cadence ips. Erreur : m_pd reste vide et le descripteur interne est annonce comme avant.
+    void BuildFilteredPD(IMFPresentationDescriptor* inner, int ips) {
         DWORD n = 0, nsd = 0;
         HRESULT hr = inner->GetStreamDescriptorCount(&n);
         IMFStreamDescriptor** sds = nullptr;
@@ -1319,7 +1346,7 @@ private:
         for (DWORD i = 0; SUCCEEDED(hr) && i < n; ++i) {
             BOOL s = FALSE; IMFStreamDescriptor* isd = nullptr; IMFStreamDescriptor* osd = nullptr;
             hr = inner->GetStreamDescriptorByIndex(i, &s, &isd);
-            if (SUCCEEDED(hr)) hr = FilterStream(isd, &osd);
+            if (SUCCEEDED(hr)) hr = FilterStream(isd, &osd, ips);
             if (SUCCEEDED(hr)) { sds[nsd] = osd; sel[nsd] = s; ++nsd; }
             SafeRelease(isd);
         }
@@ -1332,7 +1359,8 @@ private:
         free(sds); free(sel);
         if (SUCCEEDED(hr)) {
             m_pd = pd;
-            jr_ecrire("module", "descripteur filtré : %lu flux, formats non compressés seulement", (unsigned long)n);
+            jr_ecrire("module", "descripteur filtré : %lu flux, formats non compressés seulement, %d i/s demandées",
+                      (unsigned long)n, ips);
         } else {
             SafeRelease(pd);
             jr_ecrire("module", "descripteur filtré impossible (hr=0x%08lx) : descripteur interne annoncé", (unsigned long)hr);

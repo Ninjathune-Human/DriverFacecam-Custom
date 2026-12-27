@@ -45,7 +45,7 @@ static void cc_init(cc *x, cam_ops *ops)
 static image_vals vals(int a, int k, int l, int c)
 {
     image_vals v;
-    v.auto_bb = a; v.kelvin = k; v.luminosite = l; v.contraste = c;
+    v.auto_bb = a; v.kelvin = k; v.luminosite = l; v.contraste = c; v.teinte = 0;
     return v;
 }
 
@@ -137,7 +137,7 @@ static int debut_sans_image_gardee_ne_regle_rien(void)
     pl_image(p, &f, &cam, 33);
     pl_image(p, &f, &cam, 66);
     pl_etat(p, &e);
-    ok = c.fk.nset == 0 && e.camera_ok && memes(&e.camera, &(image_vals){ 1, 3200, 128, 3 });
+    ok = c.fk.nset == 0 && e.camera_ok && memes(&e.camera, &(image_vals){ 1, 3200, 128, 3, 0 });
     pl_free(p);
     return ok;
 }
@@ -401,6 +401,50 @@ static int lissage_change_prend_effet_a_l_image_suivante(void)
     pl_reglages(p, &r, NULL);
     f = petite(114); pl_image(p, &f, &cam, 165);
     ok = ok && petit[0] == 114;
+    pl_free(p);
+    return ok;
+}
+
+/* Teinte : appliquee apres le lissage, a l'image suivante, sans jamais regler la camera. */
+static int teinte_prend_effet_sans_toucher_la_camera(void)
+{
+    cc c; cam_ops cam; pipeline *p = nouveau(); reglages r; frame f; etat e;
+    int ok = 1, nset;
+    cc_init(&c, &cam);
+    rg_defauts(&r); r.lissage = 0;
+    r.image_gardee = 1; r.image = vals(0, 4500, 128, 3);
+    pl_reglages(p, &r, NULL);
+    pl_debut(p, &cam, 0);
+    f = petite(100); pl_image(p, &f, &cam, 33);
+    ok = ok && petit[0] == 100 && petit[PW * PH] == 128 && petit[PW * PH + 1] == 128;    /* teinte 0 : intact */
+    nset = c.fk.nset;
+    r.image.teinte = 100;
+    pl_reglages(p, &r, &cam);
+    ok = ok && c.fk.nset == nset;                                   /* pas une commande de la camera */
+    f = petite(100); pl_image(p, &f, &cam, 66);
+    ok = ok && petit[0] == 100 && petit[PW * PH] > 128 && petit[PW * PH + 1] > 128;
+    ok = ok && petit[PW * PH * 3 / 2 - 1] > 128;
+    pl_etat(p, &e);
+    ok = ok && e.camera.teinte == 0 && e.camera.kelvin == 4500;
+    r.image.teinte = -100;
+    pl_reglages(p, &r, &cam);
+    f = petite(100); pl_image(p, &f, &cam, 99);
+    ok = ok && petit[PW * PH] < 128 && petit[PW * PH + 1] < 128;
+    /* apres le lissage : l'historique du lissage ne recoit pas la teinte */
+    r.lissage = 100; r.image.teinte = 100;
+    pl_reglages(p, &r, &cam);
+    f = petite(100); pl_image(p, &f, &cam, 132);
+    f = petite(100); pl_image(p, &f, &cam, 165);
+    {
+        uint8_t u = petit[PW * PH];
+        f = petite(100); pl_image(p, &f, &cam, 198);
+        ok = ok && u > 128 && petit[PW * PH] == u;                 /* stable : pas d'accumulation */
+    }
+    r.image.teinte = 0; r.lissage = 0;
+    pl_reglages(p, &r, &cam);
+    f = petite(100); pl_image(p, &f, &cam, 231);
+    ok = ok && petit[PW * PH] == 128;
+    ok = ok && c.fk.nset == nset;
     pl_free(p);
     return ok;
 }
@@ -887,6 +931,7 @@ int main(void)
     CHECK(image_autre_intacte());
     CHECK(defaut_masque_apres_zoom());
     CHECK(lissage_change_prend_effet_a_l_image_suivante());
+    CHECK(teinte_prend_effet_sans_toucher_la_camera());
     CHECK(proposer_puis_annuler_revient_a_avant());
     CHECK(etalonner_sur_images_noires());
     CHECK(etalonnage_en_echec_ne_change_pas_la_liste());
