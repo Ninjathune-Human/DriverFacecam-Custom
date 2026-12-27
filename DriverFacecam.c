@@ -194,7 +194,7 @@ static int demarrage_actif(void)
 
 static void demarrage_regler(int actif)
 {
-    HKEY k;
+    HKEY k = NULL;
     LSTATUS s;
     if (actif) {
         wchar_t *v = ip_ligne_exe(INST_EXE, L"--fond");
