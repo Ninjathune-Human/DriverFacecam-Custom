@@ -17,6 +17,9 @@ typedef void (*ui_msg_fn)(const char *json, wchar_t **files, int nfiles);
    destruction, y compris quand WebView2 n'a pas pu s'afficher. */
 int ui_open(HINSTANCE inst, ui_msg_fn on_msg, void (*on_close)(void));
 void ui_close(void);
+/* Ajuste la hauteur de la fenetre au contenu de la page (px CSS, a l'echelle de l'ecran) : coin haut gauche garde,
+   largeur inchangee, bornee a la zone de travail de l'ecran (la page defile seulement alors). Rien si agrandie. */
+void ui_hauteur(int px);
 int ui_is_open(void);
 void ui_post(const char *json);
 HWND ui_window(void);

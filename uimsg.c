@@ -186,6 +186,11 @@ int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, u
         if (proposition_active(m)) nouvelle_commande(m, CMD_ANNULER, now_ms, out);
     } else if (strcmp(t, "maj") == 0) {
         if (m->maj.version[0] && m->maj.phase == UM_MAJ_PRETE) out->type = UA_MAJ;
+    } else if (strcmp(t, "hauteur") == 0) {
+        if (nombre(v, "px", &d)) {
+            out->hauteur = borne(d, 200, 4000);
+            out->type = UA_HAUTEUR;
+        }
     } else if (strcmp(t, "rechercher") == 0) {
         if (m->maj.recherche != UM_RECH_EN_COURS) {
             m->maj.recherche = UM_RECH_EN_COURS;

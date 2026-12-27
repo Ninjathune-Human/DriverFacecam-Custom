@@ -293,9 +293,11 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   /* ---------- pont avec l'exe ---------- */
   const wv = window.chrome && window.chrome.webview;
   window.__sent = [];
+  window.__hauteurs = [];
   window.__mock = true;
   function post(msg) {
     if (wv) { wv.postMessage(msg); return; }
+    if (msg.t === "hauteur") { window.__hauteurs.push(msg.px); return; }
     window.__sent.push(msg);
     if (window.__mock) mock(msg);
   }
@@ -472,6 +474,20 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
       $(t.getAttribute("aria-controls")).hidden = !ouvert;
     });
   }
+
+  /* Hauteur du contenu (en-tete, sections, pied) : la fenetre s'y ajuste et s'ouvre sans ascenseur. Envoyee au
+     chargement et a chaque changement (section repliee, ligne de mise a jour, message). */
+  const zone = document.querySelector("main"), cs = getComputedStyle(zone);
+  let hauteurEnvoyee = 0;
+  function hauteur() {
+    let h = document.querySelector("header").offsetHeight + document.querySelector("footer").offsetHeight
+      + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
+    for (const e of zone.children) h += e.offsetHeight;
+    h = Math.ceil(h);
+    if (h !== hauteurEnvoyee) { hauteurEnvoyee = h; post({ t: "hauteur", px: h }); }
+  }
+  const observateur = new ResizeObserver(hauteur);
+  for (const e of [document.querySelector("header"), document.querySelector("footer"), ...zone.children]) observateur.observe(e);
 
   /* Confirmation dans la page */
   const dlg = $("dlg");

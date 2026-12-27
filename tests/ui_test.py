@@ -370,6 +370,33 @@ def run(browser, touch):
     return errors
 
 
+def hauteur_fenetre(browser):
+    """La page envoie la hauteur de son contenu ; a cette hauteur, aucun ascenseur. Repliee : plus petite."""
+    ctx = browser.new_context(viewport={"width": 480, "height": 500})
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(PAGE.as_uri())
+    page.wait_for_selector("#proposer")
+    page.wait_for_timeout(200)
+    h = page.evaluate("window.__hauteurs")
+    check(h and h[-1] > 500, f"hauteur envoyee : {h}")
+    page.set_viewport_size({"width": 480, "height": h[-1]})
+    page.wait_for_timeout(100)
+    check(page.evaluate("(() => { const m = document.querySelector('main'); return m.scrollHeight <= m.clientHeight; })()"),
+          "aucun ascenseur a la hauteur envoyee")
+    page.evaluate("m => window.__recv(m)", etat(maj=MAJ))
+    page.wait_for_timeout(100)
+    plus = page.evaluate("window.__hauteurs")[-1]
+    check(plus > h[-1], f"la ligne de mise a jour agrandit la fenetre : {plus}")
+    page.click("[aria-controls=section-image]")
+    page.wait_for_timeout(100)
+    check(page.evaluate("window.__hauteurs")[-1] < plus, "section repliee : fenetre plus basse")
+    check(page.evaluate("window.__sent").count({"t": "hauteur"}) == 0, "hauteur hors de la liste des envois")
+    ctx.close()
+    return errors
+
+
 def premier_etat(browser):
     """Dans WebView2 (pont factice) : le premier etat applique la teinte meme pendant une proposition."""
     ctx = browser.new_context(viewport={"width": 480, "height": 680})
@@ -380,7 +407,11 @@ def premier_etat(browser):
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(PAGE.as_uri())
     page.wait_for_selector("#proposer")
-    check(page.evaluate("window.chrome.webview.out") == [{"t": "pret"}], "webview : pret envoye a l'exe")
+    out = page.evaluate("window.chrome.webview.out")
+    check([m for m in out if m.get("t") != "hauteur"] == [{"t": "pret"}], f"webview : pret envoye a l'exe : {out}")
+    page.wait_for_timeout(200)
+    check(any(m.get("t") == "hauteur" and m.get("px", 0) > 0 for m in page.evaluate("window.chrome.webview.out")),
+          "webview : hauteur envoyee a l'exe")
     send = lambda m: page.evaluate("m => window.chrome.webview._h({ data: m })", m)
     send(op("proposer", "en_cours", image={"teinte": 40}))
     check(page.eval_on_selector("#teinte", "e => e.value") == "40", "premier etat pendant une proposition : teinte appliquee")
@@ -392,7 +423,7 @@ def premier_etat(browser):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", headless=True)
-    errs = run(browser, False) + run(browser, True) + premier_etat(browser)
+    errs = run(browser, False) + run(browser, True) + premier_etat(browser) + hauteur_fenetre(browser)
     browser.close()
 
 check(errs == [], f"erreurs console : {errs}")

@@ -349,6 +349,23 @@ int ui_open(HINSTANCE inst, ui_msg_fn on_msg, void (*on_close)(void))
     return 0;
 }
 
+void ui_hauteur(int px)
+{
+    RECT w, c;
+    MONITORINFO mi;
+    int h, haut;
+    if (!g_hwnd || IsZoomed(g_hwnd) || IsIconic(g_hwnd) || !GetWindowRect(g_hwnd, &w) || !GetClientRect(g_hwnd, &c))
+        return;
+    mi.cbSize = sizeof mi;
+    if (!GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
+    /* zone client voulue + bord et barre de titre actuels */
+    h = MulDiv(px, (int)GetDpiForWindow(g_hwnd), 96) + (w.bottom - w.top) - (c.bottom - c.top);
+    if (h > mi.rcWork.bottom - mi.rcWork.top) h = mi.rcWork.bottom - mi.rcWork.top;
+    haut = w.top + h > mi.rcWork.bottom ? mi.rcWork.bottom - h : w.top;     /* remonte seulement s'il le faut */
+    if (h == w.bottom - w.top && haut == w.top) return;
+    SetWindowPos(g_hwnd, NULL, w.left, haut, w.right - w.left, h, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void ui_close(void)
 {
     if (g_hwnd) DestroyWindow(g_hwnd);
