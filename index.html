@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>DriverFacecam Custom : la Facecam d'Elgato sans Elgato Studio</title>
-<meta name="description" content="Caméra virtuelle Windows « Facecam corrigée » pour la Facecam d'Elgato de première génération : sans pixels chauds, sans fourmillement, rien qui reste en mémoire.">
+<meta name="description" content="Caméra virtuelle Windows « Facecam corrigée » pour la Facecam d'Elgato de première génération : sans pixels chauds, sans fourmillement, avec une simple icône près de l'horloge.">
 <meta name="theme-color" content="#F2F1EE" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#1B1B1A" media="(prefers-color-scheme: dark)">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='18' rx='6' fill='%231E1E1F'/%3E%3Ccircle cx='16' cy='15' r='6' fill='%233A3A3D'/%3E%3Ccircle cx='16' cy='15' r='4' fill='%230E0E0F'/%3E%3Crect x='11' y='26' width='10' height='2' rx='1' fill='%231E1E1F'/%3E%3C/svg%3E">
@@ -157,7 +157,7 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
     <div class="hero">
       <div>
         <h1>DriverFacecam<br>Custom</h1>
-        <p class="lead">La Facecam d'Elgato sans Elgato Studio : sans pixels chauds, sans fourmillement, et rien qui reste en mémoire.</p>
+        <p class="lead">La Facecam d'Elgato sans Elgato Studio : sans pixels chauds, sans fourmillement, avec une simple icône près de l'horloge.</p>
         <div class="actions">
           <a class="btn" href="https://github.com/Ninjathune-Human/DriverFacecam-Custom/releases/latest/download/DriverFacecam.exe">
             <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3v10m-4-4 4 4 4-4M4 13v3h12v-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -189,7 +189,7 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
       <ul class="points">
         <li><h3>Sans pixels chauds</h3><p>Les points clairs du capteur, visibles dans les zones sombres, sont remplacés par les pixels qui les entourent. Un clic les repère, objectif couvert, et leur position suit le zoom de la caméra.</p></li>
         <li><h3>Sans fourmillement</h3><p>Le bruit est lissé d'une image à l'autre, sans flou ni traînée derrière les mouvements. La force se règle de 0 à 100.</p></li>
-        <li><h3>Rien de résident</h3><p>Pas d'icône près de l'horloge, pas de processus permanent. La fenêtre de réglage ne vit que lorsqu'elle est ouverte ; la correction est faite par le service caméra de Windows.</p></li>
+        <li><h3>Une icône, sans plus</h3><p>Une petite appli attend dans les icônes cachées, près de l'horloge : la fenêtre de réglage et les mises à jour sont à un clic. Fermée, la fenêtre libère sa mémoire ; la correction est faite par le service caméra de Windows.</p></li>
       </ul>
     </section>
 
@@ -198,7 +198,7 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
       <p class="intro">Windows 11 version 22H2 (2022) ou plus récente, Facecam d'Elgato de première génération branchée en USB. Elgato Studio n'est plus nécessaire : quittez-le et retirez-le du démarrage.</p>
       <ol class="steps">
         <li><div><h3>Télécharger</h3><p>Récupérez <a href="https://github.com/Ninjathune-Human/DriverFacecam-Custom/releases/latest/download/DriverFacecam.exe">DriverFacecam.exe</a>, ou ouvrez la <a href="https://github.com/Ninjathune-Human/DriverFacecam-Custom/releases/latest">page des versions</a>.</p></div></li>
-        <li><div><h3>Double-cliquer</h3><p>Windows demande la confirmation de l'administrateur : répondez Oui. L'exécutable n'étant pas signé, un écran bleu SmartScreen peut apparaître avant : Informations complémentaires, puis Exécuter quand même.</p><p>L'installation se fait seule, sans script, et la fenêtre de réglage s'ouvre à la fin. Ensuite, elle s'ouvre depuis le menu Démarrer, « DriverFacecam ».</p></div></li>
+        <li><div><h3>Double-cliquer</h3><p>Windows demande la confirmation de l'administrateur : répondez Oui. L'exécutable n'étant pas signé, un écran bleu SmartScreen peut apparaître avant : Informations complémentaires, puis Exécuter quand même.</p><p>L'installation se fait seule, sans script ; la fenêtre de réglage s'ouvre à la fin, et une icône de caméra rejoint les icônes cachées, près de l'horloge. Ensuite, un clic sur cette icône, ou « DriverFacecam » dans le menu Démarrer, rouvre la fenêtre.</p></div></li>
         <li><div><h3>Choisir « Facecam corrigée »</h3><p><b>Teams</b> : Paramètres, Appareils, Caméra, puis « Facecam corrigée ».</p><p><b>OBS</b> : ajoutez une source Périphérique de capture vidéo, puis choisissez « Facecam corrigée » comme périphérique.</p><p>Gardez la vraie Facecam pour les autres usages : les deux apparaissent dans la liste.</p></div></li>
         <li><div><h3>Étalonner</h3><p>Dans la fenêtre, section Correction, cliquez Étalonner et couvrez l'objectif quand elle le demande. Le nombre de pixels chauds trouvés s'affiche. Une liste mesurée sur une Facecam sert en attendant, pour que le masquage marche dès l'installation.</p></div></li>
       </ol>
@@ -229,9 +229,18 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
       </div>
 
       <div class="group">
+        <h3>Icône</h3>
+        <dl class="rows">
+          <div><dt>Clic</dt><dd>Ouvre la fenêtre de réglage, ou la ramène devant. La fermer libère sa mémoire ; l'icône reste.</dd></div>
+          <div><dt>Clic droit</dt><dd>Mettre à jour, quand une version est disponible ; état de la caméra ; Lancer au démarrage de Windows, coché au premier lancement, qui démarre l'appli sans ouvrir la fenêtre ; Quitter.</dd></div>
+        </dl>
+      </div>
+
+      <div class="group">
         <h3>Mises à jour</h3>
         <dl class="rows">
-          <div><dt>Mettre à jour</dt><dd><p>À chaque ouverture, la fenêtre demande à GitHub la dernière version publiée. S'il y en a une, le bouton Mettre à jour apparaît en bas de la fenêtre, près du numéro de version.</p><p>Le fichier téléchargé est vérifié par son empreinte SHA-256, puis Windows demande confirmation pour remplacer les fichiers. Si une application utilise « Facecam corrigée », la fenêtre prévient que l'image sera coupée quelques secondes. En cas de refus ou d'échec, l'ancienne version reste en place. Réglages et étalonnage sont conservés.</p></dd></div>
+          <div><dt>Recherche</dt><dd>Une minute après le démarrage de l'appli, puis une fois par jour, DriverFacecam demande à GitHub la dernière version publiée. En bas de la fenêtre, sous le numéro de version, Rechercher une mise à jour le fait sur demande et affiche le résultat.</dd></div>
+          <div><dt>Mettre à jour vers vX</dt><dd><p>Quand une version est disponible, un point rouge marque l'icône et la ligne « Mettre à jour vers vX » apparaît en bas de la fenêtre et dans le menu de l'icône. Elle montre ensuite l'avancement du téléchargement, puis l'installation.</p><p>Le fichier téléchargé est vérifié par son empreinte SHA-256, puis Windows demande confirmation pour remplacer les fichiers. Si une application utilise « Facecam corrigée », DriverFacecam prévient que l'image sera coupée quelques secondes. L'appli redémarre ensuite seule, sans ouvrir la fenêtre, et annonce « Mise à jour vers vX faite. » En cas de refus ou d'échec, l'ancienne version reste en place. Réglages et étalonnage sont conservés.</p></dd></div>
         </dl>
       </div>
     </section>
@@ -240,10 +249,11 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
       <h2>Ce qui est installé, et où</h2>
       <p class="intro">Le module de la caméra est chargé par le service caméra de Windows : il vit dans des dossiers que seul un administrateur peut modifier.</p>
       <dl class="rows">
-        <div><dt>Programme</dt><dd><code>C:\Program Files\DriverFacecam\</code> : <code>DriverFacecam.exe</code> (fenêtre, installation, désinstallation) et <code>FacecamVCam.dll</code> (module de « Facecam corrigée »).</dd></div>
+        <div><dt>Programme</dt><dd><code>C:\Program Files\DriverFacecam\</code> : <code>DriverFacecam.exe</code> (appli et fenêtre, installation, désinstallation) et <code>FacecamVCam.dll</code> (module de « Facecam corrigée »).</dd></div>
         <div><dt>Journal et étalonnage</dt><dd><code>C:\ProgramData\DriverFacecam\</code> : <code>journal.log</code>, état de la caméra, liste des pixels chauds.</dd></div>
         <div><dt>Réglages</dt><dd><code>C:\ProgramData\DriverFacecam\reglages\</code> : réglages, commandes de la fenêtre et <code>journal-fenetre.log</code>.</dd></div>
         <div><dt>Données de la fenêtre</dt><dd><code>%LOCALAPPDATA%\DriverFacecam\WebView2\</code>, pour votre session. La désinstallation le laisse : supprimez-le à la main si vous le souhaitez.</dd></div>
+        <div><dt>Démarrage</dt><dd>Pour votre session : valeur <code>DriverFacecam</code> de <code>HKCU\Software\Microsoft\Windows\CurrentVersion\Run</code>, qui lance l'appli sans fenêtre (case Lancer au démarrage de Windows), et clé <code>HKCU\Software\DriverFacecam</code>.</dd></div>
         <div><dt>Tâches planifiées</dt><dd>« DriverFacecam - réactivation », à l'ouverture de session, redéclare « Facecam corrigée ». « DriverFacecam - relance » redémarre la Facecam quand elle gèle.</dd></div>
         <div><dt>Windows</dt><dd>Raccourci du menu Démarrer, entrée dans Applications installées, source « DriverFacecam » du journal d'événements. Clés de registre dans <code>HKLM\SOFTWARE</code> : <code>DriverFacecam</code>, enregistrement COM du module sous <code>Classes\CLSID</code>, entrée <code>Microsoft\Windows\CurrentVersion\Uninstall\DriverFacecam</code>.</dd></div>
       </dl>
@@ -251,7 +261,7 @@ footer p { margin: 0 0 8px; max-width: 72ch; }
 
     <section id="desinstallation">
       <h2>Désinstallation</h2>
-      <p class="intro">Paramètres, Applications, Applications installées : DriverFacecam Custom, puis Désinstaller, et confirmez la demande de Windows. La caméra virtuelle, les tâches et les fichiers du programme sont retirés. Une question propose de supprimer aussi les réglages et l'étalonnage ; répondez Non pour les retrouver après une réinstallation. Les données de la fenêtre, dans <code>%LOCALAPPDATA%\DriverFacecam\WebView2\</code>, restent : supprimez ce dossier à la main si vous le souhaitez.</p>
+      <p class="intro">Paramètres, Applications, Applications installées : DriverFacecam Custom, puis Désinstaller, et confirmez la demande de Windows. L'appli est fermée, puis la caméra virtuelle, les tâches, le lancement au démarrage et les fichiers du programme sont retirés. Une question propose de supprimer aussi les réglages et l'étalonnage ; répondez Non pour les retrouver après une réinstallation. Les données de la fenêtre, dans <code>%LOCALAPPDATA%\DriverFacecam\WebView2\</code>, restent : supprimez ce dossier à la main si vous le souhaitez.</p>
     </section>
 
     <section id="depannage">
