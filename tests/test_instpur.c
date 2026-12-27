@@ -44,6 +44,38 @@ static ip_mode mode(int argc, const wchar_t *a1, const wchar_t *a2, const wchar_
     return c.mode;
 }
 
+/* Options de l'appli (--fond, --maj) : mode et drapeaux. */
+static ip_mode appli(int argc, const wchar_t *a1, const wchar_t *a2, int *fond, int *maj)
+{
+    wchar_t *argv[4];
+    ip_commande c;
+    argv[0] = (wchar_t *)L"DriverFacecam.exe";
+    argv[1] = (wchar_t *)a1;
+    argv[2] = (wchar_t *)a2;
+    argv[3] = NULL;
+    c.fond = c.maj = 7;
+    ip_analyser(argc, argv, &c);
+    *fond = c.fond;
+    *maj = c.maj;
+    return c.mode;
+}
+
+static void options_appli(void)
+{
+    int fond, maj;
+    CHECK(appli(1, NULL, NULL, &fond, &maj) == IP_AUCUN && fond == 0 && maj == 0);
+    CHECK(appli(2, L"--fond", NULL, &fond, &maj) == IP_AUCUN && fond == 1 && maj == 0);
+    CHECK(appli(2, L"--MAJ", NULL, &fond, &maj) == IP_AUCUN && fond == 0 && maj == 1);
+    CHECK(appli(3, L"--fond", L"--maj", &fond, &maj) == IP_AUCUN && fond == 1 && maj == 1);
+    CHECK(appli(3, L"--maj", L"--fond", &fond, &maj) == IP_AUCUN && fond == 1 && maj == 1);
+    CHECK(appli(3, L"--fond", L"--fond", &fond, &maj) == IP_INCONNU && fond == 0 && maj == 0);
+    CHECK(appli(3, L"--fond", L"/installer", &fond, &maj) == IP_INCONNU);
+    CHECK(appli(3, L"/installer", L"--fond", &fond, &maj) == IP_INCONNU && fond == 0);
+    CHECK(appli(2, L"--fon", NULL, &fond, &maj) == IP_INCONNU && fond == 0);
+    CHECK(appli(2, L"-fond", NULL, &fond, &maj) == IP_INCONNU);
+    CHECK(appli(2, L"/desinstaller", NULL, &fond, &maj) == IP_DESINSTALLER && fond == 0 && maj == 0);
+}
+
 static void ligne_de_commande(void)
 {
     const wchar_t *sid = L"x";
@@ -309,6 +341,10 @@ static void lignes_de_commande(void)
     s = ip_ligne_exe(EXE, L"/reactiver");
     CHECK(egal(s, L"\"C:\\Program Files\\DriverFacecam\\DriverFacecam.exe\" /reactiver"));
     free(s);
+    /* valeur Run de l'utilisateur : l'appli au demarrage de Windows, sans fenetre */
+    s = ip_ligne_exe(EXE, L"--fond");
+    CHECK(egal(s, L"\"C:\\Program Files\\DriverFacecam\\DriverFacecam.exe\" --fond"));
+    free(s);
     s = ip_ligne_exe(EXE, NULL);
     CHECK(egal(s, L"\"C:\\Program Files\\DriverFacecam\\DriverFacecam.exe\""));
     free(s);
@@ -360,6 +396,7 @@ static void securite(void)
 int main(void)
 {
     ligne_de_commande();
+    options_appli();
     sid_et_chemins();
     identifiants();
     fichiers_essai();

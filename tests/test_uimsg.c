@@ -202,9 +202,9 @@ static void test_messages_divers(void)
     CHECK(um_appliquer(&m, J("{\"t\":\"pret\"}"), T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(&m, J("{\"t\":\"desinstaller\"}"), T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_RIEN);    /* aucune version annoncee */
-    strcpy(m.maj, "1.0.13");
+    strcpy(m.maj.version, "1.0.13");
     CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_MAJ);
-    m.maj[0] = 0;
+    m.maj.version[0] = 0;
     CHECK(um_appliquer(&m, NULL, 0, T0, &a) == 0 && a.type == UA_RIEN);
     CHECK(um_appliquer(NULL, J("{\"t\":\"pret\"}"), T0, &a) == -1);
     CHECK(um_appliquer(&m, J("{\"t\":\"pret\"}"), T0, NULL) == -1);
@@ -401,7 +401,8 @@ static void test_etat_json(void)
     j = um_etat_json(&m, T0);
     CHECK_STR(j, "{\"t\":\"etat\",\"statut\":\"active\",\"flux\":false,\"version\":\"1.0.12\","
                  "\"image\":{\"auto\":true,\"kelvin\":3200,\"teinte\":0,\"luminosite\":128,\"contraste\":3},"
-                 "\"ips\":30,\"lissage\":45,\"masquage\":false,\"pixels\":54,\"relance\":true,\"op\":null,\"maj\":null}");
+                 "\"ips\":30,\"lissage\":45,\"masquage\":false,\"pixels\":54,\"relance\":true,\"op\":null,\"maj\":null,"
+                 "\"recherche\":{\"en_cours\":false,\"texte\":\"\"}}");
     free(j);
     /* camera connue sans image gardee : valeurs de la camera ; flux frais */
     flux_frais(&m, T0 - 100);
@@ -419,8 +420,9 @@ static void test_etat_json(void)
     CHECK(contient(&m, T0, "\"statut\":\"gelee\""));
     CHECK(contient(&m, T0, "\"relance\":false"));
     /* mise a jour disponible */
-    strcpy(m.maj, "1.0.13");
-    CHECK(contient(&m, T0, "\"maj\":{\"version\":\"1.0.13\"}"));
+    strcpy(m.maj.version, "1.0.13");
+    CHECK(contient(&m, T0, "\"maj\":{\"version\":\"1.0.13\",\"libelle\":\"Mettre \xc3\xa0 jour vers v1.0.13\","
+                           "\"actif\":true}"));
     /* etat.json illisible : camera non utilisee */
     nouveau(&m);
     m.etat.camera_ok = 1;
@@ -489,6 +491,84 @@ static void test_echec_local(void)
     CHECK(contient(&m, T0, "\"op\":null"));
 }
 
+#define ELLIPSE "\xe2\x80\xa6"
+
+static void libelle(const um_modele *m, const char *attendu)
+{
+    char t[96];
+    um_maj_libelle(&m->maj, t, sizeof t);
+    CHECK_STR(t, attendu);
+}
+
+static void texte(const um_modele *m, const char *attendu)
+{
+    char t[128];
+    um_recherche_texte(&m->maj, t, sizeof t);
+    CHECK_STR(t, attendu);
+}
+
+/* Appli residente : icone, echeances, ligne de mise a jour, recherche a la main. */
+static void test_mise_a_jour(void)
+{
+    um_modele m;
+    um_action a;
+    char t[8];
+    /* recherche 60 s apres le demarrage, puis une fois par jour */
+    CHECK(UM_RECHERCHE_PREMIERE_MS == 60000u && UM_RECHERCHE_JOUR_MS == 86400000u);
+    /* icone : barre sombre 2, claire 3 ; avec le point de mise a jour 4 et 5 */
+    CHECK(um_icone(0, 0) == 2 && um_icone(1, 0) == 3 && um_icone(0, 1) == 4 && um_icone(1, 1) == 5);
+
+    nouveau(&m);
+    libelle(&m, "");                                 /* aucune version : pas de ligne */
+    CHECK(contient(&m, T0, "\"maj\":null"));
+    strcpy(m.maj.version, "1.0.17");
+    libelle(&m, "Mettre \xc3\xa0 jour vers v1.0.17");
+    m.maj.phase = UM_MAJ_TELECHARGEMENT;
+    m.maj.pourcent = -1;
+    libelle(&m, "T\xc3\xa9l\xc3\xa9" "chargement" ELLIPSE);
+    m.maj.pourcent = 42;
+    libelle(&m, "T\xc3\xa9l\xc3\xa9" "chargement" ELLIPSE " 42\xc2\xa0%");
+    CHECK(contient(&m, T0, "\"maj\":{\"version\":\"1.0.17\",\"libelle\":\"T\xc3\xa9l\xc3\xa9" "chargement" ELLIPSE
+                           " 42\xc2\xa0%\",\"actif\":false}"));
+    CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_RIEN);   /* deja en cours */
+    m.maj.phase = UM_MAJ_INSTALLATION;
+    libelle(&m, "Installation" ELLIPSE);
+    CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_RIEN);
+    um_maj_libelle(&m.maj, t, sizeof t);            /* tampon court : coupe, termine */
+    CHECK(strlen(t) < sizeof t);
+
+    /* recherche a la main : une a la fois, puis son resultat */
+    nouveau(&m);
+    texte(&m, "");
+    CHECK(um_appliquer(&m, J("{\"t\":\"rechercher\"}"), T0, &a) == 0 && a.type == UA_RECHERCHER);
+    CHECK(m.maj.recherche == UM_RECH_EN_COURS && contient(&m, T0, "\"recherche\":{\"en_cours\":true,\"texte\":\"\"}"));
+    CHECK(um_appliquer(&m, J("{\"t\":\"rechercher\"}"), T0, &a) == 0 && a.type == UA_RIEN);
+    um_recherche_finie(&m.maj, 1, NULL);
+    CHECK(m.maj.recherche == UM_RECH_A_JOUR && m.maj.version[0] == 0);
+    texte(&m, "DriverFacecam est \xc3\xa0 jour.");
+    CHECK(contient(&m, T0, "\"recherche\":{\"en_cours\":false,\"texte\":\"DriverFacecam est \xc3\xa0 jour.\"}"));
+    um_appliquer(&m, J("{\"t\":\"rechercher\"}"), T0, &a);
+    um_recherche_finie(&m.maj, 0, NULL);
+    texte(&m, "Recherche impossible : v\xc3\xa9rifie la connexion \xc3\xa0 Internet.");
+    um_appliquer(&m, J("{\"t\":\"rechercher\"}"), T0, &a);
+    um_recherche_finie(&m.maj, 1, "1.0.17");
+    CHECK(m.maj.recherche == UM_RECH_DISPONIBLE && strcmp(m.maj.version, "1.0.17") == 0);
+    texte(&m, "Mise \xc3\xa0 jour disponible : v1.0.17.");
+
+    /* recherche automatique : version notee, aucun resultat affiche */
+    nouveau(&m);
+    um_recherche_finie(&m.maj, 1, "1.0.17");
+    CHECK(m.maj.recherche == UM_RECH_AUCUNE && strcmp(m.maj.version, "1.0.17") == 0);
+    um_recherche_finie(&m.maj, 0, NULL);
+    CHECK(m.maj.recherche == UM_RECH_AUCUNE && strcmp(m.maj.version, "1.0.17") == 0);
+    texte(&m, "");
+    /* pendant l'operation, une version plus recente ne remplace pas celle qui s'installe */
+    m.maj.phase = UM_MAJ_TELECHARGEMENT;
+    um_recherche_finie(&m.maj, 1, "1.0.18");
+    CHECK(strcmp(m.maj.version, "1.0.17") == 0);
+    um_recherche_finie(NULL, 1, NULL);
+}
+
 int main(void)
 {
     test_brief();
@@ -505,5 +585,6 @@ int main(void)
     test_tick();
     test_lecteur_ferme();
     test_echec_local();
+    test_mise_a_jour();
     FIN("test_uimsg");
 }

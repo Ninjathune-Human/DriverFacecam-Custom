@@ -13,7 +13,7 @@ extern "C" {
 #endif
 
 typedef enum {
-    IP_AUCUN,           /* sans argument : installation (hors de Program Files) ou fenetre */
+    IP_AUCUN,           /* sans argument ou options --fond, --maj : installation (hors de Program Files) ou appli */
     IP_INSTALLER,       /* /installer [SID] : installation, processus eleve */
     IP_DESINSTALLER,    /* /desinstaller */
     IP_REACTIVER,       /* /reactiver : redeclaration de « Facecam corrigee » */
@@ -24,9 +24,12 @@ typedef enum {
 typedef struct {
     ip_mode mode;
     const wchar_t *sid;     /* /installer : SID de l'utilisateur qui a lance l'installation (pointe dans argv), ou NULL */
+    int fond;               /* IP_AUCUN, --fond : appli sans fenetre (demarrage de Windows, apres une mise a jour) */
+    int maj;                /* IP_AUCUN, --maj : lance par la mise a jour (installeur), ou relance apres elle (appli) */
 } ip_commande;
 
-/* Analyse argv (argv[0] : l'exe). Les options ne tiennent pas compte de la casse. */
+/* Analyse argv (argv[0] : l'exe). Les options ne tiennent pas compte de la casse. --fond et --maj, chacune une
+   fois au plus et dans n'importe quel ordre, ne se combinent avec aucune autre. */
 void ip_analyser(int argc, wchar_t *const *argv, ip_commande *out);
 
 /* 1 si s a la forme d'un SID texte : « S-1- » puis des nombres separes par un tiret. */

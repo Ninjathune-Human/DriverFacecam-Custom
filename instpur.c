@@ -70,12 +70,26 @@ int ip_sid_valide(const wchar_t *s)
 void ip_analyser(int argc, wchar_t *const *argv, ip_commande *out)
 {
     const wchar_t *opt;
+    int i;
     if (!out) return;
     out->mode = IP_INCONNU;
     out->sid = NULL;
+    out->fond = out->maj = 0;
     if (argc <= 1 || !argv) { out->mode = IP_AUCUN; return; }
     opt = argv[1];
     if (!opt || argc > 3) return;
+    if (opt[0] == L'-' && opt[1] == L'-') {
+        for (i = 1; i < argc; i++) {
+            if (argv[i] && ip_meme_chemin(argv[i], L"--fond") && !out->fond) out->fond = 1;
+            else if (argv[i] && ip_meme_chemin(argv[i], L"--maj") && !out->maj) out->maj = 1;
+            else {
+                out->fond = out->maj = 0;
+                return;
+            }
+        }
+        out->mode = IP_AUCUN;
+        return;
+    }
     if (ip_meme_chemin(opt, L"/installer")) {
         if (argc == 3) {
             if (!ip_sid_valide(argv[2])) return;

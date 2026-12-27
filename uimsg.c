@@ -1,4 +1,5 @@
 /* uimsg.c - modele de la fenetre de reglage (sans Windows). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "json.h"
@@ -184,7 +185,12 @@ int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, u
     } else if (strcmp(t, "annuler") == 0) {
         if (proposition_active(m)) nouvelle_commande(m, CMD_ANNULER, now_ms, out);
     } else if (strcmp(t, "maj") == 0) {
-        if (m->maj[0]) out->type = UA_MAJ;
+        if (m->maj.version[0] && m->maj.phase == UM_MAJ_PRETE) out->type = UA_MAJ;
+    } else if (strcmp(t, "rechercher") == 0) {
+        if (m->maj.recherche != UM_RECH_EN_COURS) {
+            m->maj.recherche = UM_RECH_EN_COURS;
+            out->type = UA_RECHERCHER;
+        }
     }
     json_free(v);
     return 0;
@@ -239,6 +245,7 @@ char *um_etat_json(const um_modele *m, long long now_ms)
     jbuf b;
     const image_vals *im;
     cam_statut st;
+    char texte[128];
     if (!m) return NULL;
     /* valeurs gardees ; sinon celles de la camera ; la proposition finie tant qu'elle attend Garder */
     if (proposition_finie(m)) im = &m->etat.op.proposition;
@@ -260,11 +267,20 @@ char *um_etat_json(const um_modele *m, long long now_ms)
     jb_key(&b, "relance"); jb_bool(&b, m->relance != 0);
     op_json(&b, m);
     jb_key(&b, "maj");
-    if (m->maj[0]) {
+    if (m->maj.version[0]) {
+        um_maj_libelle(&m->maj, texte, sizeof texte);
         jb_obj_begin(&b);
-        jb_key(&b, "version"); jb_str(&b, m->maj);
+        jb_key(&b, "version"); jb_str(&b, m->maj.version);
+        jb_key(&b, "libelle"); jb_str(&b, texte);
+        jb_key(&b, "actif"); jb_bool(&b, m->maj.phase == UM_MAJ_PRETE);
         jb_obj_end(&b);
     } else jb_null(&b);
+    um_recherche_texte(&m->maj, texte, sizeof texte);
+    jb_key(&b, "recherche");
+    jb_obj_begin(&b);
+    jb_key(&b, "en_cours"); jb_bool(&b, m->maj.recherche == UM_RECH_EN_COURS);
+    jb_key(&b, "texte"); jb_str(&b, texte);
+    jb_obj_end(&b);
     jb_obj_end(&b);
     return jb_take(&b);
 }
@@ -327,4 +343,49 @@ void um_echec(um_modele *m, long long now_ms, const char *message)
 int um_lecteur_a_fermer(const um_modele *m, long long now_ms)
 {
     return m && m->op_lecteur && m->op_fin && now_ms - m->op_fin >= UM_LECTEUR_APRES_MS;
+}
+
+/* ---------- mise a jour (appli residente) ---------- */
+
+#define ELLIPSE "\xe2\x80\xa6"
+
+void um_maj_libelle(const um_maj *u, char *buf, size_t cap)
+{
+    char t[96];
+    if (!buf || cap == 0) return;
+    t[0] = 0;
+    if (u && u->version[0]) {
+        if (u->phase == UM_MAJ_TELECHARGEMENT && u->pourcent >= 0)
+            snprintf(t, sizeof t, "T\xc3\xa9l\xc3\xa9" "chargement" ELLIPSE " %d\xc2\xa0%%", u->pourcent);
+        else if (u->phase == UM_MAJ_TELECHARGEMENT) snprintf(t, sizeof t, "T\xc3\xa9l\xc3\xa9" "chargement" ELLIPSE);
+        else if (u->phase == UM_MAJ_INSTALLATION) snprintf(t, sizeof t, "Installation" ELLIPSE);
+        else snprintf(t, sizeof t, "Mettre \xc3\xa0 jour vers v%s", u->version);
+    }
+    copie(buf, cap, t);
+}
+
+void um_recherche_texte(const um_maj *u, char *buf, size_t cap)
+{
+    char t[128];
+    if (!buf || cap == 0) return;
+    t[0] = 0;
+    if (u && u->recherche == UM_RECH_A_JOUR) snprintf(t, sizeof t, "DriverFacecam est \xc3\xa0 jour.");
+    else if (u && u->recherche == UM_RECH_DISPONIBLE)
+        snprintf(t, sizeof t, "Mise \xc3\xa0 jour disponible : v%s.", u->version);
+    else if (u && u->recherche == UM_RECH_IMPOSSIBLE)
+        snprintf(t, sizeof t, "Recherche impossible : v\xc3\xa9rifie la connexion \xc3\xa0 Internet.");
+    copie(buf, cap, t);
+}
+
+void um_recherche_finie(um_maj *u, int ok, const char *nouvelle)
+{
+    if (!u) return;
+    if (ok && nouvelle && nouvelle[0] && u->phase == UM_MAJ_PRETE) copie(u->version, sizeof u->version, nouvelle);
+    if (u->recherche == UM_RECH_EN_COURS)
+        u->recherche = !ok ? UM_RECH_IMPOSSIBLE : nouvelle && nouvelle[0] ? UM_RECH_DISPONIBLE : UM_RECH_A_JOUR;
+}
+
+int um_icone(int barre_claire, int point)
+{
+    return (barre_claire ? 3 : 2) + (point ? 2 : 0);
 }

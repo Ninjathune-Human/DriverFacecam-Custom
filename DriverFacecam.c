@@ -124,7 +124,7 @@ static LRESULT CALLBACK recepteur(HWND h, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == UPD_CHECK_FAILED) jr_ecrire(ORIGINE, "fenêtre : recherche de mise à jour impossible");
         else if (i) {
             g_nouvelle = *i;
-            memcpy(g_m.maj, i->version, sizeof g_m.maj);
+            memcpy(g_m.maj.version, i->version, sizeof g_m.maj.version);
             jr_ecrire(ORIGINE, "fenêtre : version %s disponible", i->version);
             poster_etat();
         }
