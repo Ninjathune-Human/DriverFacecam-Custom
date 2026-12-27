@@ -405,6 +405,10 @@ def hauteur_fenetre(browser, echelle=1, marge=0):
     def sans_ascenseur():
         return page.evaluate("(() => { const m = document.querySelector('main'); return m.scrollHeight <= m.clientHeight; })()")
 
+    # gouttiere reservee : bord droit des sections aligne sur l'en-tete
+    ecart = page.evaluate("""(() => { const v = document.getElementById('kelvin-v').getBoundingClientRect().right;
+        const e = document.querySelector('header .state').getBoundingClientRect().right; return Math.abs(v - e); })()""")
+    check(ecart < 1, f"{nom} : colonne de droite alignee sur l'en-tete (ecart {ecart})")
     passes = hote()
     check(1 <= passes <= 2 and sans_ascenseur(), f"{nom} : aucun ascenseur apres {passes} passe(s)")
     h = page.viewport_size["height"]
@@ -461,7 +465,8 @@ def premier_etat(browser):
 
 
 with sync_playwright() as p:
-    browser = p.chromium.launch(channel="chrome", headless=True)
+    # vrais ascenseurs, qui prennent de la place, comme dans WebView2
+    browser = p.chromium.launch(channel="chrome", headless=True, ignore_default_args=["--hide-scrollbars"])
     errs = (run(browser, False) + run(browser, True) + premier_etat(browser) + hauteur_fenetre(browser)
             + hauteur_fenetre(browser, 1.25, 12))
     browser.close()

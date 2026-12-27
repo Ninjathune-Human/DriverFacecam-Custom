@@ -94,7 +94,12 @@ header b { font-size: .9375rem; font-weight: 600; }
 .dot[data-statut="gelee"] { background: var(--warn); }
 
 /* ---- Sections ---- */
-main { flex: 1; min-height: 0; overflow: auto; padding: 4px 20px 0; }
+/* Gouttiere de l'ascenseur toujours reservee (8 px, ascenseur fin) : un ascenseur qui parait ne retrecit pas le
+   contenu, donc ne change pas sa hauteur ; 12 + 8 = 20 px, le bord droit reste aligne sur l'en-tete et le pied. */
+main { flex: 1; min-height: 0; overflow: auto; scrollbar-gutter: stable; padding: 4px 12px 0 20px; }
+main::-webkit-scrollbar { width: 8px; }
+main::-webkit-scrollbar-thumb { background: var(--line-2); border-radius: 4px; }
+main::-webkit-scrollbar-track { background: transparent; }
 section { border-bottom: 1px solid var(--line); padding-bottom: 8px; }
 .sec-h { margin: 0; font: inherit; }
 .sec-t {
