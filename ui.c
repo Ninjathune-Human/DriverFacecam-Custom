@@ -16,6 +16,7 @@
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+#include "journal.h"
 #include "ui.h"
 #include "winutil.h"
 
@@ -53,6 +54,25 @@ static int dark_mode(void)
     RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
                  L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &v, &n);
     return v == 0;
+}
+
+/* ---------- echecs ---------- */
+
+#define MSG_RUNTIME L"La fen\x00EAtre de r\x00E9glage a besoin du runtime Microsoft Edge WebView2, " \
+                    L"absent de ce PC.\n\nT\x00E9l\x00E9" L"charge-le ici :\n" \
+                    L"https://developer.microsoft.com/microsoft-edge/webview2/"
+
+/* Creation asynchrone de WebView2 ratee : journal, message, puis fermeture (fin de l'application). Le message
+   passe avant DestroyWindow : WM_QUIT, poste par WM_DESTROY, fermerait la boite aussitot. */
+static void echec_webview(const char *etape, HRESULT hr)
+{
+    wchar_t m[256];
+    jr_ecrire("appli", "fenêtre : WebView2, %s impossible (0x%08lx)", etape, (unsigned long)hr);
+    swprintf(m, 256, L"La page de r\x00E9glage n'a pas pu s'afficher (WebView2, code 0x%08lx).\n\n"
+                     L"D\x00E9tails dans C:\\ProgramData\\DriverFacecam\\reglages\\journal-fenetre.log.",
+             (unsigned long)hr);
+    MessageBoxW(g_hwnd, m, L"DriverFacecam", MB_OK | MB_ICONERROR);
+    if (g_hwnd) DestroyWindow(g_hwnd);
 }
 
 /* ---------- page ---------- */
@@ -159,7 +179,11 @@ static HRESULT STDMETHODCALLTYPE ctl_invoke(ICoreWebView2CreateCoreWebView2Contr
     wchar_t *page;
     int devtools = GetEnvironmentVariableW(L"DFC_DEVTOOLS", NULL, 0) > 0;
     (void)This;
-    if (FAILED(hr) || !ctl || !g_hwnd) return S_OK;
+    if (!g_hwnd) return S_OK;
+    if (FAILED(hr) || !ctl) {
+        echec_webview("création du contrôleur", FAILED(hr) ? hr : E_POINTER);
+        return S_OK;
+    }
     g_ctl = ctl;
     ICoreWebView2Controller_AddRef(g_ctl);
     if (SUCCEEDED(ICoreWebView2Controller_QueryInterface(g_ctl, &IID_Controller2, (void **)&c2)) && c2) {
@@ -172,8 +196,11 @@ static HRESULT STDMETHODCALLTYPE ctl_invoke(ICoreWebView2CreateCoreWebView2Contr
         ICoreWebView2Controller2_put_DefaultBackgroundColor(c2, bg);
         ICoreWebView2Controller2_Release(c2);
     }
-    ICoreWebView2Controller_get_CoreWebView2(g_ctl, &g_wv);
-    if (!g_wv) return S_OK;
+    hr = ICoreWebView2Controller_get_CoreWebView2(g_ctl, &g_wv);
+    if (!g_wv) {
+        echec_webview("accès à la vue", FAILED(hr) ? hr : E_POINTER);
+        return S_OK;
+    }
     if (SUCCEEDED(ICoreWebView2_get_Settings(g_wv, &st)) && st) {
         ICoreWebView2Settings_put_AreDefaultContextMenusEnabled(st, devtools);
         ICoreWebView2Settings_put_AreDevToolsEnabled(st, devtools);
@@ -210,10 +237,15 @@ static HRESULT STDMETHODCALLTYPE env_invoke(ICoreWebView2CreateCoreWebView2Envir
                                             ICoreWebView2Environment *env)
 {
     (void)This;
-    if (FAILED(hr) || !env || !g_hwnd) return S_OK;
+    if (!g_hwnd) return S_OK;
+    if (FAILED(hr) || !env) {
+        echec_webview("création de l'environnement", FAILED(hr) ? hr : E_POINTER);
+        return S_OK;
+    }
     g_env = env;
     ICoreWebView2Environment_AddRef(g_env);
-    ICoreWebView2Environment_CreateCoreWebView2Controller(g_env, g_hwnd, &ctl_handler);
+    hr = ICoreWebView2Environment_CreateCoreWebView2Controller(g_env, g_hwnd, &ctl_handler);
+    if (FAILED(hr)) echec_webview("création du contrôleur", hr);
     return S_OK;
 }
 
@@ -305,12 +337,10 @@ int ui_open(HINSTANCE inst, ui_msg_fn on_msg)
     }
     hr = CreateCoreWebView2EnvironmentWithOptions(NULL, cache[0] ? cache : NULL, NULL, &env_handler);
     if (FAILED(hr)) {
+        /* message avant DestroyWindow : WM_QUIT, poste par WM_DESTROY, fermerait la boite aussitot */
+        jr_ecrire("appli", "fenêtre : runtime WebView2 introuvable (0x%08lx)", (unsigned long)hr);
+        MessageBoxW(g_hwnd, MSG_RUNTIME, L"DriverFacecam", MB_OK | MB_ICONINFORMATION);
         DestroyWindow(g_hwnd);
-        MessageBoxW(NULL,
-                    L"La fen\x00EAtre de r\x00E9glage a besoin du runtime Microsoft Edge WebView2, "
-                    L"absent de ce PC.\n\nT\x00E9l\x00E9" L"charge-le ici :\n"
-                    L"https://developer.microsoft.com/microsoft-edge/webview2/",
-                    L"DriverFacecam", MB_OK | MB_ICONINFORMATION);
         return -1;
     }
     ShowWindow(g_hwnd, SW_SHOWNORMAL);

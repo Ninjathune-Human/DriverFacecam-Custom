@@ -122,11 +122,15 @@ static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
             jr_ecrire(ORIGINE, "fenêtre : reglages.json impossible à écrire (erreur %lu)", (unsigned long)GetLastError());
         break;
     case UA_COMMANDE:
-        if (a.lecteur) lec_ouvrir();
-        if (df_ecrire_commande(&a.cmd) != 0)
+        if (a.lecteur && lec_ouvrir() != 0) {
+            um_echec(&g_m, df_unix_ms(), "Facecam corrig\xc3\xa9" "e impossible \xc3\xa0 ouvrir");
+            break;
+        }
+        if (df_ecrire_commande(&a.cmd) != 0) {
             jr_ecrire(ORIGINE, "fenêtre : commande %s impossible à écrire (erreur %lu)", nom_commande(a.cmd.type),
                       (unsigned long)GetLastError());
-        else
+            um_echec(&g_m, df_unix_ms(), "Commande impossible \xc3\xa0 transmettre");
+        } else
             jr_ecrire(ORIGINE, "fenêtre : commande %s (id %lld)%s", nom_commande(a.cmd.type), a.cmd.id,
                       a.lecteur ? ", Facecam corrigée ouverte par la fenêtre" : "");
         break;
@@ -159,7 +163,7 @@ static void CALLBACK minuteur(HWND h, UINT msg, UINT_PTR id, DWORD t)
     if (change) poster_etat();
     if (um_lecteur_a_fermer(&g_m, now)) {
         lec_fermer();
-        g_m.op_lecteur = 0;
+        um_lecteur_ferme(&g_m, df_unix_ms());     /* son flux parait encore frais 1,5 s dans etat.json */
     }
 }
 

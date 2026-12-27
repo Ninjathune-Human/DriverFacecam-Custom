@@ -36,7 +36,10 @@ typedef struct {
     int op_lecteur;         /* le lecteur a ete ouvert pour une operation et n'est pas encore ferme */
     /* suivi de l'operation */
     cmd_type op_type;       /* type de op_id */
-    int op_delai;           /* 1 : pas de reponse en UM_DELAI_MS (echec affiche tant que le module n'a pas fini) */
+    int op_delai;           /* 1 : echec local, op_message (pas de reponse en UM_DELAI_MS, ou um_echec), affiche
+                               tant que le module n'a pas fini */
+    char op_message[96];    /* message de l'echec local */
+    long long lecteur_ferme;/* heure de la derniere fermeture du lecteur (0 : jamais) */
     int op_close;           /* 1 : proposition gardee ou remplacee par un reglage, plus affichee */
     int op_terminee;        /* 1 : le module a rendu la fin (fini ou echec) de op_id */
     long long op_fin;       /* heure de fin de l'operation (0 : en cours, ou proposition en attente de Garder) */
@@ -68,6 +71,14 @@ int um_tick(um_modele *m, long long now_ms);
 /* 1 si le lecteur ouvert pour une operation doit etre ferme (UM_LECTEUR_APRES_MS apres sa fin) ; la fenetre
    le ferme et remet op_lecteur a 0. */
 int um_lecteur_a_fermer(const um_modele *m, long long now_ms);
+
+/* La fenetre a ferme le lecteur a now_ms : op_lecteur repasse a 0, et pendant 1,5 s un flux qui parait frais
+   dans etat.json est encore le sien (le lecteur sera rouvert pour une nouvelle operation). */
+void um_lecteur_ferme(um_modele *m, long long now_ms);
+
+/* Echec local de l'operation en cours (lecteur impossible a ouvrir, commande impossible a ecrire) : affiche avec
+   message, comme le delai depasse. Sans operation en cours : rien. */
+void um_echec(um_modele *m, long long now_ms, const char *message);
 
 /* Message « etat » de la page (JSON UTF-8 alloue, a liberer avec free), NULL si la memoire manque. */
 char *um_etat_json(const um_modele *m, long long now_ms);

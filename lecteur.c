@@ -140,7 +140,14 @@ int lec_ouvert(void)
 
 int lec_ouvrir(void)
 {
-    if (lec_ouvert()) return 0;
+    if (lec_ouvert()) {
+        /* fil laisse en route par lec_fermer (lecture bloquee) : pas de nouveau lecteur tant qu'il n'a pas fini */
+        if (g_stop) {
+            jr_ecrire(ORIGINE, "lecteur : l'ancien fil ne s'est pas arrêté, ouverture impossible");
+            return -1;
+        }
+        return 0;
+    }
     if (g_fil) {
         CloseHandle(g_fil);
         g_fil = NULL;

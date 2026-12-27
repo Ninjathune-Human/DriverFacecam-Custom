@@ -8,7 +8,8 @@
 extern "C" {
 #endif
 
-/* Demarre la lecture (sans attendre la premiere image). 0 si le fil tourne (deja ou maintenant), -1 sinon. */
+/* Demarre la lecture (sans attendre la premiere image). 0 si le fil tourne (deja ou maintenant), -1 sinon (fil
+   impossible a creer, ou ancien fil encore bloque apres lec_fermer). */
 int lec_ouvrir(void);
 /* Arrete la lecture et attend la fin du fil (quelques secondes au plus). */
 void lec_fermer(void);

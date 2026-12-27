@@ -441,6 +441,51 @@ static void test_tick(void)
     CHECK(um_tick(&m, T0 + 4000) == 0);
 }
 
+/* Lecteur ferme : etat.json peut encore montrer son flux comme frais pendant FRAIS_MS (1,5 s). */
+static void test_lecteur_ferme(void)
+{
+    um_modele m;
+    um_action a;
+    nouveau(&m);
+    um_appliquer(&m, J("{\"t\":\"etalonner\"}"), T0, &a);
+    reponse(&m, a.cmd.id, CMD_ETALONNER, OP_FINI, "54 pixels chauds trouv\xc3\xa9s");
+    flux_frais(&m, T0 + 3000);
+    um_tick(&m, T0 + 3000);
+    CHECK(um_lecteur_a_fermer(&m, T0 + 4000));
+    um_lecteur_ferme(&m, T0 + 4000);
+    CHECK(m.op_lecteur == 0 && !um_lecteur_a_fermer(&m, T0 + 4100));
+    flux_frais(&m, T0 + 3900);                      /* dernier etat ecrit pendant notre lecture */
+    um_appliquer(&m, J("{\"t\":\"proposer\"}"), T0 + 4300, &a);
+    CHECK(a.type == UA_COMMANDE && a.lecteur == 1 && m.op_lecteur == 1);
+    /* plus tard, un flux frais est celui d'une autre application */
+    nouveau(&m);
+    um_lecteur_ferme(&m, T0);
+    flux_frais(&m, T0 + 1900);
+    um_appliquer(&m, J("{\"t\":\"proposer\"}"), T0 + 2000, &a);
+    CHECK(a.type == UA_COMMANDE && a.lecteur == 0);
+}
+
+/* Lecteur impossible a ouvrir : echec affiche tout de suite, nouvelle operation possible. */
+static void test_echec_local(void)
+{
+    um_modele m;
+    um_action a;
+    nouveau(&m);
+    um_appliquer(&m, J("{\"t\":\"proposer\"}"), T0, &a);
+    um_echec(&m, T0 + 10, "Facecam corrig\xc3\xa9" "e impossible \xc3\xa0 ouvrir");
+    CHECK(um_tick(&m, T0 + 20) == 1);
+    CHECK(contient(&m, T0 + 20, "\"op\":{\"type\":\"proposer\",\"etat\":\"echec\",\"message\":\"Facecam corrig\xc3\xa9" "e impossible \xc3\xa0 ouvrir\"}"));
+    CHECK(!um_lecteur_a_fermer(&m, T0 + 1009) && um_lecteur_a_fermer(&m, T0 + 1010));
+    um_appliquer(&m, J("{\"t\":\"annuler\"}"), T0 + 100, &a);
+    CHECK(a.type == UA_RIEN);
+    um_appliquer(&m, J("{\"t\":\"etalonner\"}"), T0 + 100, &a);
+    CHECK(a.type == UA_COMMANDE);
+    /* sans operation : rien */
+    nouveau(&m);
+    um_echec(&m, T0, "x");
+    CHECK(contient(&m, T0, "\"op\":null"));
+}
+
 int main(void)
 {
     test_brief();
@@ -455,5 +500,7 @@ int main(void)
     test_annuler_sans_reponse();
     test_etat_json();
     test_tick();
+    test_lecteur_ferme();
+    test_echec_local();
     FIN("test_uimsg");
 }

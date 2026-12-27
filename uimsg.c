@@ -6,6 +6,8 @@
 
 #define MSG_DELAI "La cam\xc3\xa9ra ne r\xc3\xa9pond pas"
 
+#define UM_LECTEUR_FRAIS_MS 1500     /* comme etat_frais */
+
 static const char *const NOMS_ETAT[] = { "en_cours", "fini", "echec" };
 
 static void copie(char *dst, size_t cap, const char *src)
@@ -80,7 +82,9 @@ static void nouvelle_commande(um_modele *m, cmd_type t, long long now_ms, um_act
     out->type = UA_COMMANDE;
     out->cmd.id = id;
     out->cmd.type = t;
-    out->lecteur = !(m->etat_ok && etat_frais(&m->etat, now_ms));
+    /* flux frais, et pas celui du lecteur qui vient d'etre ferme */
+    out->lecteur = !(m->etat_ok && etat_frais(&m->etat, now_ms))
+        || (m->lecteur_ferme && now_ms - m->lecteur_ferme < UM_LECTEUR_FRAIS_MS);
     if (out->lecteur) m->op_lecteur = 1;
 }
 
@@ -217,14 +221,14 @@ static void op_json(jbuf *b, const um_modele *m)
     jb_key(b, "op");
     if (!m->op_id || m->op_close) { jb_null(b); return; }
     if (m->op_type == CMD_ANNULER) {
-        if (m->op_delai && !finie_module(m)) operation(b, "proposer", OP_ECHEC, MSG_DELAI);
+        if (m->op_delai && !finie_module(m)) operation(b, "proposer", OP_ECHEC, m->op_message);
         else jb_null(b);
         return;
     }
     {
         const char *type = m->op_type == CMD_ETALONNER ? "etalonner" : "proposer";
         if (finie_module(m)) operation(b, type, m->etat.op.etat, m->etat.op.message);
-        else if (m->op_delai) operation(b, type, OP_ECHEC, MSG_DELAI);
+        else if (m->op_delai) operation(b, type, OP_ECHEC, m->op_message);
         else operation(b, type, OP_EN_COURS, repondue(m) ? m->etat.op.message : "");
     }
 }
@@ -292,6 +296,7 @@ int um_tick(um_modele *m, long long now_ms)
             if (!m->op_fin && !proposition_finie(m)) m->op_fin = now_ms;
         } else if (!m->op_delai && now_ms - m->op_depuis > UM_DELAI_MS) {
             m->op_delai = 1;
+            copie(m->op_message, sizeof m->op_message, MSG_DELAI);
             if (!m->op_fin) m->op_fin = now_ms;
         }
     }
@@ -302,6 +307,21 @@ int um_tick(um_modele *m, long long now_ms)
     if (h == m->vu) return 0;
     m->vu = h;
     return 1;
+}
+
+void um_lecteur_ferme(um_modele *m, long long now_ms)
+{
+    if (!m) return;
+    m->op_lecteur = 0;
+    m->lecteur_ferme = now_ms;
+}
+
+void um_echec(um_modele *m, long long now_ms, const char *message)
+{
+    if (!m || !en_attente(m)) return;
+    m->op_delai = 1;
+    copie(m->op_message, sizeof m->op_message, message);
+    if (!m->op_fin) m->op_fin = now_ms;
 }
 
 int um_lecteur_a_fermer(const um_modele *m, long long now_ms)
