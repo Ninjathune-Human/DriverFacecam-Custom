@@ -11,6 +11,8 @@ from playwright.sync_api import sync_playwright
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PAGE = ROOT / "ui" / "index.html"
 echecs = []
+LONG = "La cam\u00e9ra ne r\u00e9pond pas : v\u00e9rifie le c\u00e2ble USB, ferme les autres applications qui utilisent la Facecam, puis r\u00e9essaie dans quelques secondes"
+LONG_T = LONG
 
 BASE = {"t": "etat", "statut": "active", "flux": False, "version": "1.0.12",
         "image": {"auto": False, "kelvin": 5600, "teinte": 0, "luminosite": 128, "contraste": 5},
@@ -115,6 +117,9 @@ def run(browser, touch):
         check(page.eval_on_selector("#teinte", "e => e.value") == "0", "tactile : double toucher remet la teinte a 0")
         check(last().get("t") == "image" and last().get("teinte") == 0, f"tactile : teinte 0 envoyee : {last()}")
         check(visible("text=D\u00e9sinstaller"), "tactile : Desinstaller visible")
+        for rg in ("#kelvin", "#teinte", "#luminosite", "#contraste", "#lissage"):
+            hr = box(rg)["height"]
+            check(hr >= 44, f"tactile : hauteur du curseur {rg} {hr}")
         ctx.close()
         return errors
 
@@ -215,8 +220,12 @@ def run(browser, touch):
     n = len(sent())
     page.click("#proposer", force=True)
     check(len(sent()) == n, "clic ignore pendant l'analyse")
+    page.evaluate("document.querySelector('#proposer').focus()")
     recv(op("proposer", "fini", "Proposition : 5600 K, luminosit\u00e9 132, contraste 6",
             image={"luminosite": 132, "contraste": 6, "teinte": 0}))
+    check(page.evaluate("document.activeElement.id") == "garder", "le focus passe a Garder")
+    check(page.get_attribute("#proposer", "aria-hidden") == "true" and page.get_attribute("#garder", "aria-hidden") is None,
+          "aria-hidden=true sur le bouton cache")
     g = box("#garder")
     check(page.locator("#garder").is_visible() and not page.locator("#proposer").is_visible(), "Garder remplace Proposer")
     check(all(abs(g[k] - b[k]) < 0.5 for k in ("x", "y", "width", "height")), f"Garder a la meme place : {g} {b}")
@@ -233,6 +242,7 @@ def run(browser, touch):
     page.click("#garder")
     check(last() == {"t": "garder"}, f"garder : {last()}")
     recv(etat(image={"luminosite": 132}))
+    check(page.evaluate("document.activeElement.id") == "proposer", "le focus revient a Proposer")
     check(page.locator("#proposer").is_visible() and not visible("#annuler"), "retour a Proposer apres Garder")
     check(page.locator("#msg-image").inner_text() == "", "message de proposition efface apres Garder")
     recv(op("proposer", "en_cours"))
@@ -241,6 +251,21 @@ def run(browser, touch):
           "echec : bouton retabli")
     check(visible("text=La cam\u00e9ra ne r\u00e9pond pas"), "echec : message")
     check(all(abs(box("#proposer")[k] - b[k]) < 0.5 for k in ("x", "y")), "Proposer ne bouge pas")
+    # teinte de l'etat appliquee apres un echec
+    recv(op("proposer", "echec", "La cam\u00e9ra ne r\u00e9pond pas", image={"teinte": -20}))
+    check(page.eval_on_selector("#teinte", "e => e.value") == "-20", "teinte de l'etat appliquee apres un echec")
+    recv(etat())
+    # un message long ne deplace aucune commande
+    av = {s: box(s) for s in ("#reinitialiser", "#proposer", "#etalonner", "#lissage", "[aria-controls=section-correction]")}
+    recv(op("proposer", "echec", LONG))
+    check(page.get_attribute("#msg-image", "title") == LONG_T,
+          "message long : texte complet en infobulle")
+    for s_, b0 in av.items():
+        check(abs(box(s_)["y"] - b0["y"]) < 0.5, f"message long (image) : {s_} ne bouge pas")
+    recv(op("etalonner", "echec", LONG))
+    check(page.get_attribute("#msg-correction", "title") == LONG_T, "message long de correction : infobulle")
+    for s_, b0 in av.items():
+        check(abs(box(s_)["y"] - b0["y"]) < 0.5, f"message long (correction) : {s_} ne bouge pas")
     recv(etat())
 
     # correction : masquage, etalonnage, lissage
@@ -297,6 +322,7 @@ def run(browser, touch):
     n = len(sent())
     page.click("#desinstaller")
     check(page.locator("dialog[open]").count() == 1, "confirmation de la desinstallation")
+    check(page.evaluate("document.activeElement.id") == "dlg-non", "desinstallation : le focus est sur Annuler")
     page.click("dialog[open] #dlg-non")
     check(len(sent()) == n and page.locator("dialog[open]").count() == 0, "desinstallation annulee")
     page.click("#desinstaller")
@@ -320,9 +346,29 @@ def run(browser, touch):
     return errors
 
 
+def premier_etat(browser):
+    """Dans WebView2 (pont factice) : le premier etat applique la teinte meme pendant une proposition."""
+    ctx = browser.new_context(viewport={"width": 480, "height": 680})
+    ctx.add_init_script("""window.chrome = { webview: { _h: null, out: [],
+        postMessage(m) { this.out.push(m); }, addEventListener(t, f) { this._h = f; } } };""")
+    page = ctx.new_page()
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(PAGE.as_uri())
+    page.wait_for_selector("#proposer")
+    check(page.evaluate("window.chrome.webview.out") == [{"t": "pret"}], "webview : pret envoye a l'exe")
+    send = lambda m: page.evaluate("m => window.chrome.webview._h({ data: m })", m)
+    send(op("proposer", "en_cours", image={"teinte": 40}))
+    check(page.eval_on_selector("#teinte", "e => e.value") == "40", "premier etat pendant une proposition : teinte appliquee")
+    send(op("proposer", "en_cours", image={"teinte": 0}))
+    check(page.eval_on_selector("#teinte", "e => e.value") == "40", "etats suivants pendant la proposition : teinte gardee")
+    ctx.close()
+    return errors
+
+
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", headless=True)
-    errs = run(browser, False) + run(browser, True)
+    errs = run(browser, False) + run(browser, True) + premier_etat(browser)
     browser.close()
 
 check(errs == [], f"erreurs console : {errs}")

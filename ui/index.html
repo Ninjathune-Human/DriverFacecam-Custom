@@ -118,6 +118,7 @@ input[type="range"] {
   flex: 1; min-width: 0; height: var(--ctl); margin: 0; accent-color: var(--accent); cursor: pointer;
   touch-action: pan-y; -webkit-tap-highlight-color: transparent;
 }
+@media (pointer: coarse) { input[type="range"] { height: 44px; } }
 input[type="range"]:disabled { opacity: .45; cursor: not-allowed; }
 input[type="range"]:focus-visible { outline-offset: 0; border-radius: 14px; }
 
@@ -143,8 +144,10 @@ input[type="range"]:focus-visible { outline-offset: 0; border-radius: 14px; }
 .sw-btn[aria-checked="true"] > .sw::after { translate: 14px 0; }
 @media (prefers-reduced-motion: reduce) { .sw, .sw::after { transition: none; } }
 
-.msg { min-height: 1.45em; margin: 4px 0 0; color: var(--text-2); font-size: .8125rem; }
-.msg.inline { margin: 0; min-height: 0; }
+/* Message : deux lignes reservees, coupe au-dela (texte complet en infobulle) : aucune commande ne bouge */
+.msg { height: calc(2 * 1.45em); margin: 2px 0 0; line-height: 1.45; color: var(--text-2); font-size: .8125rem;
+  overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.msg.inline { margin: 0; flex: 1; min-width: 0; }
 .msg[data-ton="echec"] { color: var(--danger); }
 .actions { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
 .actions .fill { flex: 1; }
@@ -247,7 +250,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
       </div>
       <div class="r" style="min-height: calc(var(--row) + 8px)">
         <span></span>
-        <div class="c"><button class="btn" data-variant="secondaire" type="button" id="etalonner"><span>&Eacute;talonner</span></button>
+        <div class="c"><button class="btn" data-variant="secondaire" type="button" id="etalonner" style="flex: none"><span>&Eacute;talonner</span></button>
           <p class="msg inline" id="msg-correction" role="status" aria-live="polite"></p></div>
         <span></span>
       </div>
@@ -299,6 +302,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   /* ---------- etat affiche ---------- */
   let S = null;                 // dernier etat recu
   let actif = null;             // curseur tenu par l'utilisateur : l'etat recu ne le deplace pas
+  let premier = true;           // aucun etat encore applique
   const curseurs = ["kelvin", "teinte", "luminosite", "contraste", "lissage"];
   const fmt = {
     kelvin: v => v + " K",
@@ -317,11 +321,13 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     const img = m.image || {};
     const o = m.op || null;
     const proposition = !!(o && o.type === "proposer");
+    const enProposition = proposition && (o.etat === "en_cours" || o.etat === "fini");
     for (const id of ["kelvin", "luminosite", "contraste"]) {
       if (actif !== id && typeof img[id] === "number") { $(id).value = img[id]; montrer(id); }
     }
-    /* la proposition ne change jamais la teinte : pendant une proposition, la teinte garde sa valeur */
-    if (!proposition && actif !== "teinte" && typeof img.teinte === "number") { $("teinte").value = img.teinte; montrer("teinte"); }
+    /* la proposition ne change jamais la teinte : pendant une proposition, la teinte affichee garde sa valeur
+       (sauf au premier etat, qui donne la valeur enregistree) */
+    if (!(enProposition && !premier) && actif !== "teinte" && typeof img.teinte === "number") { $("teinte").value = img.teinte; montrer("teinte"); }
     if (actif !== "lissage" && typeof m.lissage === "number") { $("lissage").value = m.lissage; montrer("lissage"); }
     if (typeof img.auto === "boolean") regleAuto(img.auto);
     if (m.ips === 30 || m.ips === 60) regleIps(m.ips);
@@ -331,10 +337,15 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     /* operation en cours */
     const p = proposition ? o : null, e = o && o.type === "etalonner" ? o : null;
     const fini = !!(p && p.etat === "fini");
+    const focusAvant = document.activeElement;
     $("proposer").toggleAttribute("data-off", fini);
     $("garder").toggleAttribute("data-off", !fini);
-    $("proposer").toggleAttribute("aria-hidden", fini);
-    $("garder").toggleAttribute("aria-hidden", !fini);
+    for (const [b, cache] of [[$("proposer"), fini], [$("garder"), !fini]]) {
+      if (cache) b.setAttribute("aria-hidden", "true"); else b.removeAttribute("aria-hidden");
+    }
+    /* le focus suit le bouton qui prend la place */
+    if (fini && focusAvant === $("proposer")) $("garder").focus();
+    else if (!fini && focusAvant === $("garder")) $("proposer").focus();
     $("proposer").tabIndex = fini ? -1 : 0;
     $("garder").tabIndex = fini ? 0 : -1;
     $("annuler").toggleAttribute("data-off", !fini);
@@ -351,6 +362,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     const maj = m.maj && m.maj.version;
     $("maj").hidden = !maj;
     if (maj) $("maj-t").textContent = "Mettre \u00e0 jour (" + maj + ")";
+    premier = false;
   }
 
   const derniers = { "msg-image": "", "msg-correction": "" };
@@ -361,6 +373,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
       el.dataset.ton = o.etat;
     } else if (el.dataset.ton === "en_cours" || (effacerFini && el.dataset.ton === "fini")) { derniers[id] = ""; el.dataset.ton = ""; }
     el.textContent = derniers[id];
+    if (derniers[id]) el.title = derniers[id]; else el.removeAttribute("title");
   }
   function occupe(btn, oui) {
     if (oui) btn.setAttribute("aria-busy", "true"); else btn.removeAttribute("aria-busy");
@@ -461,7 +474,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     $("dlg-oui").dataset.variant = destructif ? "destructif" : "secondaire";
     suite = fn;
     dlg.showModal();
-    $("dlg-oui").focus();
+    (destructif ? $("dlg-non") : $("dlg-oui")).focus();   /* action destructive : le focus n'est pas sur elle */
   }
   $("dlg-non").addEventListener("click", () => { suite = null; dlg.close(); });
   $("dlg-oui").addEventListener("click", () => { const f = suite; suite = null; dlg.close(); if (f) f(); });
