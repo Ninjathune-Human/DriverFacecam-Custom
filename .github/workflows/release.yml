@@ -1,5 +1,5 @@
 # Compile et teste DriverFacecam Custom sur un runner Windows a chaque poussee, et garde DriverFacecam.exe
-# en artefact (essais sur le PC avant publication). La publication (version, tag deploye) s'ajoute plus tard.
+# en artefact. Depuis main seulement : publie une version (Releases) puis deplace le tag deploye.
 name: Release
 
 on:
@@ -28,9 +28,54 @@ jobs:
           APP_VERSION: 1.0.${{ github.run_number }}
         run: call build.cmd
 
+      - name: Vérifier le numéro de version inscrit dans l'exécutable
+        shell: pwsh
+        run: |
+          $v = "1.0.${{ github.run_number }}"
+          $s = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes("DriverFacecam.exe"))
+          if (-not $s.Contains($v)) { Write-Error "Version $v absente de DriverFacecam.exe"; exit 1 }
+          $info = (Get-Item "DriverFacecam.exe").VersionInfo
+          if ($info.ProductVersion -ne $v) { Write-Error "ProductVersion $($info.ProductVersion) au lieu de $v"; exit 1 }
+          Write-Host "Version $v inscrite dans l'exe"
+
+      - name: Vérifier la taille de l'exécutable
+        shell: bash
+        run: |
+          SIZE=$(stat -c %s DriverFacecam.exe)
+          echo "DriverFacecam.exe : $SIZE octets"
+          if [ "$SIZE" -ge 1048576 ]; then
+            echo "DriverFacecam.exe dépasse 1 Mo (1 048 576 octets)" >&2
+            exit 1
+          fi
+
       - name: Garder DriverFacecam.exe en artefact
         uses: actions/upload-artifact@v4
         with:
           name: DriverFacecam-1.0.${{ github.run_number }}
           path: DriverFacecam.exe
           if-no-files-found: error
+
+      - name: Publier la version
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="v1.0.${{ github.run_number }}"
+          # Relance du workflow : la version existe deja, on passe directement au tag deploye.
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" DriverFacecam.exe \
+            --target "$GITHUB_SHA" \
+            --title "DriverFacecam Custom $TAG" \
+            --latest \
+            --notes "Caméra virtuelle « Facecam corrigée » pour la Facecam d'Elgato de première génération.
+
+          Prérequis : Windows 11 version 22H2 (2022) ou plus récente, Facecam de première génération.
+
+          Installation : double-clic sur DriverFacecam.exe, puis accepter la confirmation de Windows. Mode d'emploi : https://github.com/Ninjathune-Human/DriverFacecam-Custom"
+
+      - name: Déplacer le tag deploye sur le commit publié
+        if: github.ref == 'refs/heads/main'
+        shell: bash
+        run: |
+          git tag -f deploye "$GITHUB_SHA"
+          git push -f origin refs/tags/deploye
