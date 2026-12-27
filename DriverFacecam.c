@@ -301,7 +301,7 @@ static void sur_message(const char *json, wchar_t **fichiers, int nfichiers)
         rechercher();
         break;
     case UA_HAUTEUR:
-        ui_hauteur(a.hauteur);
+        ui_hauteur(a.hauteur, a.vue);
         return;                             /* l'etat n'a pas change */
     default:
         break;

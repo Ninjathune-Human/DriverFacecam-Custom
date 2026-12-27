@@ -349,7 +349,7 @@ int ui_open(HINSTANCE inst, ui_msg_fn on_msg, void (*on_close)(void))
     return 0;
 }
 
-void ui_hauteur(int px)
+void ui_hauteur(int px, int vue)
 {
     RECT w, c;
     MONITORINFO mi;
@@ -358,8 +358,11 @@ void ui_hauteur(int px)
         return;
     mi.cbSize = sizeof mi;
     if (!GetMonitorInfoW(MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST), &mi)) return;
-    /* zone client voulue + bord et barre de titre actuels */
-    h = MulDiv(px, (int)GetDpiForWindow(g_hwnd), 96) + (w.bottom - w.top) - (c.bottom - c.top);
+    /* zone client voulue (rapport a la zone visible de la page : independant de l'echelle de WebView2), arrondie au
+       pixel superieur, + bord et barre de titre actuels */
+    if (vue > 0 && c.bottom > c.top) h = (int)(((long long)(c.bottom - c.top) * px + vue - 1) / vue);
+    else h = MulDiv(px, (int)GetDpiForWindow(g_hwnd), 96);
+    h += (w.bottom - w.top) - (c.bottom - c.top);
     if (h > mi.rcWork.bottom - mi.rcWork.top) h = mi.rcWork.bottom - mi.rcWork.top;
     haut = w.top + h > mi.rcWork.bottom ? mi.rcWork.bottom - h : w.top;     /* remonte seulement s'il le faut */
     if (h == w.bottom - w.top && haut == w.top) return;

@@ -297,7 +297,7 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
   window.__mock = true;
   function post(msg) {
     if (wv) { wv.postMessage(msg); return; }
-    if (msg.t === "hauteur") { window.__hauteurs.push(msg.px); return; }
+    if (msg.t === "hauteur") { window.__hauteurs.push(msg); return; }
     window.__sent.push(msg);
     if (window.__mock) mock(msg);
   }
@@ -475,19 +475,31 @@ dialog .actions { justify-content: flex-end; margin-top: 20px; }
     });
   }
 
-  /* Hauteur du contenu (en-tete, sections, pied) : la fenetre s'y ajuste et s'ouvre sans ascenseur. Envoyee au
-     chargement et a chaque changement (section repliee, ligne de mise a jour, message). */
+  /* Hauteur du contenu (en-tete, bas reel des sections marges comprises, pied) et hauteur visible : la fenetre
+     s'y ajuste et s'ouvre sans ascenseur. Envoyee au chargement et a chaque changement (section repliee, ligne de
+     mise a jour, message), puis encore une fois apres l'ajustement s'il reste un ecart. La mesure ne depend pas
+     de la hauteur actuelle de main. */
   const zone = document.querySelector("main"), cs = getComputedStyle(zone);
-  let hauteurEnvoyee = 0;
+  let envoi = "", ajustement = false;
   function hauteur() {
-    let h = document.querySelector("header").offsetHeight + document.querySelector("footer").offsetHeight
-      + parseFloat(cs.paddingTop) + parseFloat(cs.paddingBottom);
-    for (const e of zone.children) h += e.offsetHeight;
-    h = Math.ceil(h);
-    if (h !== hauteurEnvoyee) { hauteurEnvoyee = h; post({ t: "hauteur", px: h }); }
+    const haut = zone.getBoundingClientRect().top;
+    let bas = parseFloat(cs.paddingTop);
+    for (const e of zone.children) {
+      const r = e.getBoundingClientRect();
+      if (r.height) bas = Math.max(bas, r.bottom + parseFloat(getComputedStyle(e).marginBottom) - haut + zone.scrollTop);
+    }
+    const h = Math.ceil(document.querySelector("header").getBoundingClientRect().height + bas
+      + parseFloat(cs.paddingBottom) + document.querySelector("footer").getBoundingClientRect().height);
+    const cle = h + "/" + innerHeight;
+    if (h === innerHeight || cle === envoi) return;
+    envoi = cle;
+    ajustement = true;
+    post({ t: "hauteur", px: h, vue: innerHeight });
   }
   const observateur = new ResizeObserver(hauteur);
   for (const e of [document.querySelector("header"), document.querySelector("footer"), ...zone.children]) observateur.observe(e);
+  /* apres un ajustement de la fenetre, une seconde passe s'il reste un ecart ; pas apres un redimensionnement a la main */
+  addEventListener("resize", () => { if (ajustement) { ajustement = false; hauteur(); } });
 
   /* Confirmation dans la page */
   const dlg = $("dlg");

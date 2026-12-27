@@ -189,6 +189,7 @@ int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, u
     } else if (strcmp(t, "hauteur") == 0) {
         if (nombre(v, "px", &d)) {
             out->hauteur = borne(d, 200, 4000);
+            out->vue = nombre(v, "vue", &d) ? borne(d, 200, 4000) : 0;
             out->type = UA_HAUTEUR;
         }
     } else if (strcmp(t, "rechercher") == 0) {

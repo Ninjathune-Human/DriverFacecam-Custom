@@ -206,7 +206,10 @@ static void test_messages_divers(void)
     CHECK(um_appliquer(&m, J("{\"t\":\"maj\"}"), T0, &a) == 0 && a.type == UA_MAJ);
     m.maj.version[0] = 0;
     /* hauteur du contenu de la page : la fenetre s'y ajuste, bornee */
-    CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742}"), T0, &a) == 0 && a.type == UA_HAUTEUR && a.hauteur == 742);
+    CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742}"), T0, &a) == 0 && a.type == UA_HAUTEUR && a.hauteur == 742
+          && a.vue == 0);
+    CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":742,\"vue\":680}"), T0, &a) == 0 && a.hauteur == 742
+          && a.vue == 680);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":99999}"), T0, &a) == 0 && a.hauteur == 4000);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\",\"px\":-5}"), T0, &a) == 0 && a.hauteur == 200);
     CHECK(um_appliquer(&m, J("{\"t\":\"hauteur\"}"), T0, &a) == 0 && a.type == UA_RIEN);

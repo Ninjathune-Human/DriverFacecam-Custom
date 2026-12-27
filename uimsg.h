@@ -65,8 +65,9 @@ typedef struct {
 typedef enum { UA_RIEN, UA_REGLAGES, UA_COMMANDE, UA_MAJ, UA_RECHERCHER, UA_HAUTEUR } ua_type;
 
 /* lecteur a 1 : ouvrir « Facecam corrigee » avant d'ecrire la commande, car aucun flux n'est frais. */
-/* hauteur : UA_HAUTEUR, hauteur du contenu de la page en px CSS (200 a 4000). */
-typedef struct { ua_type type; commande cmd; int lecteur; int hauteur; } um_action;
+/* hauteur, vue : UA_HAUTEUR, hauteur du contenu de la page et hauteur visible actuelle (window.innerHeight), en
+   px CSS (200 a 4000 ; vue 0 si absente). Leur rapport donne la hauteur voulue sans dependre de l'echelle. */
+typedef struct { ua_type type; commande cmd; int lecteur; int hauteur; int vue; } um_action;
 
 /* Modele vide : reglages par defaut, relance 1, aucune operation. version peut etre NULL. */
 void um_init(um_modele *m, const char *version);
@@ -76,7 +77,7 @@ void um_init(um_modele *m, const char *version);
    section image etant gardee (image_gardee = 1) pour image, reinitialiser et garder. proposer, etalonner (sans
    operation en cours) et annuler (proposition de cette fenetre en cours ou finie) : UA_COMMANDE avec un nouvel id
    (heure en ms, ou plus grand id connu + 1). maj : UA_MAJ si une version est annoncee et qu'aucune operation
-   n'est en cours. hauteur (px) : UA_HAUTEUR, la fenetre s'y ajuste. rechercher : UA_RECHERCHER (recherche passee en cours) si aucune n'est deja en cours. Message
+   n'est en cours. hauteur (px, vue) : UA_HAUTEUR, la fenetre s'y ajuste. rechercher : UA_RECHERCHER (recherche passee en cours) si aucune n'est deja en cours. Message
    inconnu, illisible ou sans effet : UA_RIEN.
    Renvoie 0, ou -1 si m ou out vaut NULL. */
 int um_appliquer(um_modele *m, const char *json, size_t len, long long now_ms, um_action *out);

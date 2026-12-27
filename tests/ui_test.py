@@ -371,28 +371,47 @@ def run(browser, touch):
     return errors
 
 
-def hauteur_fenetre(browser):
-    """La page envoie la hauteur de son contenu ; a cette hauteur, aucun ascenseur. Repliee : plus petite."""
-    ctx = browser.new_context(viewport={"width": 480, "height": 500})
+def hauteur_fenetre(browser, echelle=1, marge=0):
+    """La page envoie la hauteur de son contenu et sa hauteur visible ; l'hote (simule) regle la fenetre au
+    rapport des deux, en une ou deux passes : plus d'ascenseur, quelles que soient l'echelle et les marges."""
+    ctx = browser.new_context(viewport={"width": 480, "height": 500}, device_scale_factor=echelle)
     page = ctx.new_page()
     errors = []
     page.on("pageerror", lambda e: errors.append(str(e)))
     page.goto(PAGE.as_uri())
+    if marge:
+        page.add_style_tag(content=f"main > section {{ margin-bottom: {marge}px; }}")
     page.wait_for_selector("#proposer")
-    page.wait_for_timeout(200)
-    h = page.evaluate("window.__hauteurs")
-    check(h and h[-1] > 500, f"hauteur envoyee : {h}")
-    page.set_viewport_size({"width": 480, "height": h[-1]})
-    page.wait_for_timeout(100)
-    check(page.evaluate("(() => { const m = document.querySelector('main'); return m.scrollHeight <= m.clientHeight; })()"),
-          "aucun ascenseur a la hauteur envoyee")
+    nom = f"echelle {echelle}, marge {marge}"
+
+    def hote():
+        """Applique les messages en attente comme ui_hauteur ; rend le nombre de passes."""
+        passes = 0
+        for _ in range(5):
+            page.wait_for_timeout(150)
+            msgs = page.evaluate("window.__hauteurs.splice(0)")
+            if not msgs:
+                break
+            m = msgs[-1]
+            vue = page.viewport_size["height"]
+            page.set_viewport_size({"width": 480, "height": -(-vue * m["px"] // m["vue"])})
+            passes += 1
+        return passes
+
+    def sans_ascenseur():
+        return page.evaluate("(() => { const m = document.querySelector('main'); return m.scrollHeight <= m.clientHeight; })()")
+
+    passes = hote()
+    check(1 <= passes <= 2 and sans_ascenseur(), f"{nom} : aucun ascenseur apres {passes} passe(s)")
+    h = page.viewport_size["height"]
+    check(h > 500, f"{nom} : fenetre agrandie ({h})")
     page.evaluate("m => window.__recv(m)", etat(maj=MAJ))
-    page.wait_for_timeout(100)
-    plus = page.evaluate("window.__hauteurs")[-1]
-    check(plus > h[-1], f"la ligne de mise a jour agrandit la fenetre : {plus}")
+    hote()
+    check(sans_ascenseur() and page.viewport_size["height"] > h, f"{nom} : ligne de mise a jour sans ascenseur")
+    plus = page.viewport_size["height"]
     page.click("[aria-controls=section-image]")
-    page.wait_for_timeout(100)
-    check(page.evaluate("window.__hauteurs")[-1] < plus, "section repliee : fenetre plus basse")
+    hote()
+    check(page.viewport_size["height"] < plus, f"{nom} : section repliee, fenetre plus basse")
     check(page.evaluate("window.__sent").count({"t": "hauteur"}) == 0, "hauteur hors de la liste des envois")
     ctx.close()
     return errors
@@ -424,7 +443,8 @@ def premier_etat(browser):
 
 with sync_playwright() as p:
     browser = p.chromium.launch(channel="chrome", headless=True)
-    errs = run(browser, False) + run(browser, True) + premier_etat(browser) + hauteur_fenetre(browser)
+    errs = (run(browser, False) + run(browser, True) + premier_etat(browser) + hauteur_fenetre(browser)
+            + hauteur_fenetre(browser, 1.25, 12))
     browser.close()
 
 check(errs == [], f"erreurs console : {errs}")
